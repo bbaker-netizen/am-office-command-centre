@@ -549,7 +549,7 @@
     const d = AM.derive();
     // Not just the open ones: anything with company gear standing on it, so a
     // closed job that never gave its machines back is still reachable from here.
-    const jobs = jobsToWorkOn();
+    let jobs = jobsToWorkOn();
     const outCount = [...d.outstanding.values()].reduce((a, rows) => a + rows.length, 0);
     const onJobs = [...d.unitAt.values()].filter(x => x.where === 'job').length;
     const broken = [...d.unitAt.values()].filter(x => x.where === 'repair').length;
@@ -624,7 +624,7 @@
         <div class="stat-row">
           <a class="stat tap" href="#/find?f=__job"><b>${onJobs}</b><span>machines on jobs</span></a>
           <div class="stat"><b>${outCount}</b><span>lines not back yet</span></div>
-          <div class="stat"><b>${jobs.length}</b><span>jobs open</span></div>
+          <div class="stat"><b>${jobs.filter(j => (d.outstanding.get(j.id) || []).length).length}</b><span>jobs with gear out</span></div>
           ${broken ? `<a class="stat warn tap" href="#/find?f=__repair"><b>${broken}</b><span>out of service</span></a>` : ''}
           ${lostCount ? `<a class="stat bad tap" href="#/find?f=__missing"><b>${lostCount}</b><span>lost</span></a>` : ''}
         </div>
@@ -633,7 +633,15 @@
              buries everything under it. The ones with gear standing on them
              come first, because those are the ones anybody is looking for, and
              the rest folds away until somebody asks for it. */
-          if (!jobs.length) return `<p class="muted">No jobs open yet. Start one when you mobilize.</p>`;
+          /* CLEARED JOBS COME OFF (Jen, 2026-11-30)
+             A job with nothing left out on it is cleared, and it was still
+             sitting on this list saying "clear" next to the live ones. The
+             list is now only the jobs with gear standing on them. A cleared
+             job is not lost: Tear down still finds it to finalize the demob,
+             and Mobilize finds it again (closed ones too) for a second phase
+             at the same address. */
+          jobs = jobs.filter(j => (d.outstanding.get(j.id) || []).length);
+          if (!jobs.length) return `<p class="muted">Nothing is out on a job right now. A job comes off this list as soon as everything on it is back.</p>`;
           /* The street under the job name, not the phase. Every row on this
              list was showing the phase, and most jobs are in the same phase,
              so four different jobs read identically at six in the morning.
@@ -833,6 +841,11 @@
           <p class="muted">${rows.length ? rows.length + ' things still on this job' : 'Nothing outstanding. This one is clear.'}</p></div>
           <button class="btn" id="scanBack">Scan it back</button>
         </div>
+
+        ${rows.length ? `<div class="ret-all">
+          <button class="btn-ghost wide" id="retAll">Return all ${rows.length} to the shelf</button>
+          <p class="muted small">For a job that was subcontracted or called off and nothing was used. Every line goes back on the shelf in one step.</p>
+        </div>` : ''}
 
         ${rows.length ? `<div class="ret-list" data-tour="outlist">${rows.map(r => renderReturnRow(r, jobId)).join('')}</div>`
           : `<p class="clear-note">Every machine and every roll that went out on this job has been accounted for.</p>`}
@@ -1162,6 +1175,45 @@
       wireJobPicker(id => { location.hash = '#/back?job=' + encodeURIComponent(id); }, jobsToWorkOn);
       return;
     }
+
+    /* RETURN ALL (Jen, 2026-11-30)
+       A job gets mobilized and then subcontracted, and every line has to go
+       back on the shelf. One tap per line was the only way. This puts the
+       whole job back in one step, after one plain question, as ordinary
+       RETURN movements, so the history reads the same as if each one had been
+       tapped. Machines go back one each; materials go back in full, nothing
+       charged to the job. */
+    const ra = $('#retAll');
+    if (ra) ra.onclick = () => {
+      const rows = AM.derive().outstanding.get(jobId) || [];
+      if (!rows.length) return;
+      AM.modal(`
+        <h3>Put everything back on the shelf?</h3>
+        <p>All ${rows.length} line${rows.length === 1 ? '' : 's'} on ${esc(jobLabel(jobId))} go back to the shop. Nothing is charged to the job.</p>
+        <p class="muted small">Only do this if the gear never left, or all of it came back unused. Anything used or broken should be done line by line.</p>
+        <button class="btn big" id="raGo">Yes, return all ${rows.length}</button>
+        <button class="btn-ghost" id="raNo">Cancel</button>
+      `, el => {
+        $('#raNo', el).onclick = AM.closeModal;
+        $('#raGo', el).onclick = async () => {
+          AM.closeModal();
+          const d = AM.derive();
+          const list = [];
+          for (const r of rows) {
+            const isUnit = d.unitById.has(r.id);
+            const q = isUnit ? Math.min(1, r.still) : r.still;
+            if (!(q > 0.0001)) continue;
+            list.push({ type: 'RETURN', itemId: r.id, jobId, qty: q, scanned: false,
+              toLocation: 'SHOP', reason: 'return all' });
+          }
+          // One batch: one redraw and one trip to the office, not one per line.
+          await AM.recordMany(list);
+          const n = list.length;
+          AM.beep(true); AM.buzz();
+          AM.toast(n + ' line' + (n === 1 ? '' : 's') + ' back on the shelf. Finalize the demob when you are ready.');
+        };
+      });
+    };
 
     const sb = $('#scanBack');
     if (sb) sb.onclick = () => {
@@ -1851,7 +1903,7 @@
       const out = (AM.derive().outstanding.get(j.id) || []).length;
       return `<button class="job-btn" data-id="${esc(j.id)}">
         <strong>${esc(jobLabel(j.id))}</strong>
-        <span class="muted small">${esc(j.address || '')}${out ? ' · ' + out + ' out' : ''}</span></button>`;
+        <span class="muted small">${esc(j.address || '')}${out ? ' · ' + out + ' out' : ''}${j.closed ? ' · cleared, tap to mobilize again' : ''}</span></button>`;
     }).join('');
   }
 
@@ -1862,8 +1914,8 @@
       <div class="panel">
         <h2>${esc(title)}</h2>
         <p class="muted">${esc(question)}</p>
-        ${jobs.length > PICK_JOBS
-          ? `<input id="jpq" class="search" placeholder="Job number, street or name" autocomplete="off">` : ''}
+        ${jobs.length > PICK_JOBS || title === 'Mobilize'
+          ? `<input id="jpq" class="search" placeholder="${title === 'Mobilize' ? 'Job number, street or name (finds cleared jobs too)' : 'Job number, street or name'}" autocomplete="off">` : ''}
         <div class="job-pick" data-tour="jobpick" id="jpList"></div>
         <button class="btn-ghost wide" id="jpMore" hidden></button>
         <div class="job-pick">
@@ -1874,7 +1926,7 @@
     </div>`;
   }
 
-  function wireJobPicker(onPick, source) {
+  function wireJobPicker(onPick, source, reopen) {
     const list = $('#jpList');
     const more = $('#jpMore');
     let open = false;
@@ -1884,6 +1936,12 @@
       const t = (($('#jpq') || {}).value || '').trim().toLowerCase();
       const d = AM.derive();
       let jobs = (source || openJobs)();
+      /* Mobilize can go back to a cleared job: a second phase, a callback, or
+         anything else at the same address. Typing finds closed jobs too. */
+      if (t && reopen) {
+        const have = new Set(jobs.map(j => j.id));
+        jobs = jobs.concat((S.catalog.jobs || []).filter(j => j.closed && !have.has(j.id)));
+      }
       if (t) jobs = jobs.filter(j =>
         ((j.number || '') + ' ' + j.name + ' ' + (j.address || '')).toLowerCase().includes(t));
       jobs = jobs.slice().sort((a, b) =>
@@ -1897,7 +1955,16 @@
         else if (open && !t) { more.hidden = false; more.textContent = 'Show fewer'; }
         else more.hidden = true;
       }
-      $$('.job-btn[data-id]', list).forEach(b => b.onclick = () => onPick(b.dataset.id));
+      $$('.job-btn[data-id]', list).forEach(b => b.onclick = async () => {
+        const j = jobById(b.dataset.id);
+        if (reopen && j && j.closed) {
+          j.reopened = (j.reopened || []).concat([{ at: AM.nowISO(), by: S.me, wasClosed: j.closed }]);
+          j.closed = false;
+          await AM.saveCatalog();
+          AM.toast('Opened again for a new mobilization.');
+        }
+        onPick(b.dataset.id);
+      });
     };
 
     if (more) more.onclick = () => { open = !open; draw(); };
@@ -2030,7 +2097,7 @@
         startSession('out', id);
         AM.render();
         openOutScanner();     // straight to the camera, every time
-      });
+      }, null, true);
       return;
     }
 
