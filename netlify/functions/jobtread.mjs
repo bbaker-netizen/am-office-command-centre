@@ -31,6 +31,7 @@
 
 import { authGate, requireOffice } from "./_auth.mjs";
 import { getStore } from "@netlify/blobs";
+import { runMobSync } from "./_mobsync.mjs";
 
 const STORE = "am-inventory";
 const KEY_BLOB = "jobtread-key";
@@ -558,6 +559,7 @@ export default async (req) => {
       wonOption: c?.wonOption || "",
       inventoryIdFieldId: c?.inventoryIdFieldId || "",
       internalVendorId: c?.internalVendorId || "",
+      mobSync: (await store().get("mob-sync", { type: "json" })) || null,
       recent: logDoc.entries.slice(0, 25)
     });
   }
@@ -572,7 +574,7 @@ export default async (req) => {
 
   /* Changing the connection, writing to JobTread, or creating anything there is
      the office's job. Reading is anybody signed in. */
-  if (["saveKey", "ensureField", "linkJob", "pushCost"].includes(action)) {
+  if (["saveKey", "ensureField", "linkJob", "pushCost", "mobSync"].includes(action)) {
     const notOffice = requireOffice(req);
     if (notOffice) return notOffice;
   }
@@ -665,6 +667,17 @@ export default async (req) => {
       }
       const out = await pushCost(c.grantKey, c.organizationId, body);
       return json(out);
+    }
+
+    /* "Check JobTread now": the same check the 15-minute schedule runs. */
+    if (action === "mobSync") {
+      try {
+        const r = await runMobSync(store(), { grantKey: c.grantKey, organizationId: c.organizationId, by: (req.amUser && req.amUser.name) || "office" });
+        return json(r);
+      } catch (e) {
+        await store().setJSON("mob-sync", { at: new Date().toISOString(), error: e.message });
+        throw e;
+      }
     }
 
     if (action === "linkJob") {

@@ -292,8 +292,40 @@
         alreadyOutModal(r, at);
         return;
       }
+      /* Pulled and held for another job off its pull list (Jen, 2026-11-30:
+         ask, do not block, the same as a machine already out on a job). */
+      const hold = AM.pullState ? AM.pullState().unitHold.get(r.item.id) : null;
+      if (hold && session && session.mode === 'out' && hold.jobId !== session.jobId) {
+        AM.beepDup();
+        AM.modal(`
+          <h3>${esc(nameOf(r))} is pulled for ${esc(jobLabel(hold.jobId))}</h3>
+          <p class="muted small">It was pulled and set aside for that job. If you take it, that job's pull list goes back to waiting for one.</p>
+          <div class="row"><button class="btn big" id="hdTake">Take it for ${esc(jobLabel(session.jobId))}</button>
+          <button class="btn-ghost" onclick="AM.closeModal()">Leave it alone</button></div>
+        `, el => {
+          $('#hdTake', el).onclick = async () => {
+            AM.closeModal();
+            await AM.record({ type: 'UNPULL', pullId: hold.id, jobId: hold.jobId, reason: 'taken for ' + session.jobId });
+            addLine(r, 1, scanned); if (after) after();
+          };
+        });
+        return;
+      }
     }
-    if (r.kind === 'stock') askQty(r, n => { addLine(r, n, scanned); if (after) after(); });
+    if (r.kind === 'stock') askQty(r, n => {
+      /* Materials pulled for other jobs are still on the shelf but spoken for.
+         Say so; the man at the shelf decides. */
+      const held = AM.pullState ? AM.pullState().stockHeld.get(r.item.id) : null;
+      if (held && session) {
+        const other = [...held.entries()].filter(([jid]) => jid !== session.jobId);
+        const have = AM.derive().onHand.get(r.item.id);
+        const spoken = other.reduce((a, [, q]) => a + q, 0);
+        if (other.length && have != null && have - spoken < n) {
+          AM.toast(`${AM.qtyLabel(r.item, spoken)} of these are pulled for ${other.map(([jid]) => jobLabel(jid)).join(', ')}. Check before you take them.`, 'warn');
+        }
+      }
+      addLine(r, n, scanned); if (after) after();
+    });
     else { addLine(r, 1, scanned); if (after) after(); }
   }
 
@@ -594,13 +626,15 @@
           const byDay = mobsByDay();
           const first = byDay[0];
           const total = byDay.reduce((n, g) => n + g.jobs.length, 0);
-          return `<a class="tile plan wide ${byDay.length ? '' : 'empty'}" href="#/upcoming">
+          const waiting = AM.jobsWaitingToPull ? AM.jobsWaitingToPull().length : 0;
+          return `<a class="tile plan wide ${byDay.length ? '' : 'empty'} ${waiting ? 'red' : ''}" href="#/upcoming">
             <span class="tile-k">${first
               ? `Coming up · ${esc(whenWord(first.days))}, ${esc(AM.dayShort(first.date))}`
               : 'Coming up'}</span>
             <span class="tile-s">${first
               ? `${first.jobs.length} mobilization${first.jobs.length === 1 ? '' : 's'} that day: ${esc(first.jobs.map(x => jobLabel(x.j.id)).slice(0, 3).join(', '))}${first.jobs.length > 3 ? ' and ' + (first.jobs.length - 3) + ' more' : ''}. ${total > first.jobs.length ? (total - first.jobs.length) + ' more further out.' : 'Plan the stock before it is needed.'}`
-              : 'jobs with a mobilization date turn up here, broken down by the day they go out on, soonest first, so stock can be pulled before the morning it is wanted'}</span></a>`;
+              : 'jobs with a mobilization date turn up here, broken down by the day they go out on, soonest first, so stock can be pulled before the morning it is wanted'}</span>
+            ${waiting ? `<span class="tile-s"><strong>${waiting} job${waiting === 1 ? '' : 's'} waiting to be pulled</strong></span>` : ''}</a>`;
         })()}
         <a class="tile go" href="#/out" data-tour="mobilize"><span class="tile-k">Mobilize</span><span class="tile-s">gear leaving the shop</span></a>
         <a class="tile back" href="#/back" data-tour="teardown"><span class="tile-k">Tear down</span><span class="tile-s">bringing it back</span></a>
@@ -657,10 +691,11 @@
                machines sit there until somebody notices. */
             const note = j.recovered ? 'record was rebuilt from the movements, needs an address'
               : j.closed ? 'closed, but gear is still out on it'
+              : ['done', 'closed'].includes((j.jt || {}).stage) ? `JobTread: ${j.jt.status}, but gear is still out on it`
               : (j.address || (ph ? ph.name : ''));
             return `<a class="job-row" href="#/back?job=${encodeURIComponent(j.id)}">
               <div><strong>${esc(jobLabel(j.id))}</strong>
-                <div class="muted small${j.closed || j.recovered ? ' warn-text' : ''}">${esc(note)}</div></div>
+                <div class="muted small${j.closed || j.recovered || ['done', 'closed'].includes((j.jt || {}).stage) ? ' warn-text' : ''}">${esc(note)}</div></div>
               <div class="job-count ${rows ? 'has' : ''}">${rows ? rows + ' out' : 'clear'}</div>
             </a>`;
           }).join('')}</div>
@@ -2190,10 +2225,14 @@
      It fills from whatever puts dates on jobs. Today that is the office, by
      hand; once JobTread is linked it will be the schedule coming across. The
      screen does not care which. */
+  const waitingIds = () => new Set((AM.jobsWaitingToPull ? AM.jobsWaitingToPull() : []).map(x => x.j.id));
+
   function upcomingMobs() {
     const today = AM.dayISO();
     return (S.catalog.jobs || [])
-      .filter(j => !j.closed && j.mobDate && j.mobDate >= today)
+      .filter(j => !j.closed && j.mobDate && (j.mobDate >= today || waitingIds().has(j.id)))
+      /* Past Job Complete in JobTread, it is not coming up any more. */
+      .filter(j => !['done', 'closed', 'lost'].includes((j.jt || {}).stage))
       .map(j => ({ j, days: AM.daysBetween(today, j.mobDate) }))
       .sort((a, b) => a.days - b.days || String(a.j.name).localeCompare(String(b.j.name)));
   }
@@ -2219,7 +2258,8 @@
   AM.mobsByDay = mobsByDay;
 
   function whenWord(days) {
-    if (days <= 0) return 'today';
+    if (days < 0) return `${-days} day${days === -1 ? '' : 's'} late`;
+    if (days === 0) return 'today';
     if (days === 1) return 'tomorrow';
     if (days < 7) return `in ${days} days`;
     if (days < 14) return 'next week';
@@ -2242,6 +2282,7 @@
         <h2>Nothing is booked to go out</h2>
         <p class="muted">No open job has a mobilization date on it, so there is nothing to plan against yet. Put a date on a job in the office and it turns up here straight away, under the day it goes out on, with the nearest day at the top.</p>
         ${AM.why('This screen is for the person deciding what to pull off the shelf this week, not for the person loading the van this morning. It looks as far ahead as there are dates, so a job that needs forty rolls of poly is known about while there is still time to order them, rather than at six on the morning it goes out.')}
+        ${AM.jtCheckButton ? AM.jtCheckButton() : ''}
         <a class="btn-ghost" href="#/">Back to the shop</a>
       </div></div>`;
     }
@@ -2256,6 +2297,7 @@
         <h2>Coming up</h2>
         <p class="muted">Next out <strong>${esc(whenWord(first.days))}, ${esc(AM.dayWords(first.date))}</strong>${first.jobs.length > 1 ? ` — ${first.jobs.length} mobilizations that day` : ''}.</p>
         <p class="muted small">${total} job${total === 1 ? '' : 's'} with a date on ${total === 1 ? 'it' : 'them'}, across ${byDay.length} day${byDay.length === 1 ? '' : 's'}, soonest first. What each one usually takes is worked out from its shape, so the shelf can be checked before the morning it is wanted.</p>
+        ${AM.jtCheckButton ? AM.jtCheckButton() : ''}
       </div>
       ${byDay.map(g => `
       <div class="up-day ${g.days <= 1 ? 'soon' : ''}">
@@ -2272,8 +2314,16 @@
               <div>
                 <h2>${esc(jobLabel(j.id))}</h2>
                 <p class="muted small">${esc(j.address || (ph ? ph.name : ''))}</p>
+                ${j.jt && j.jt.status ? `<p class="muted small">${esc(AM.jtLine(j))}${(j.pullBy || []).length ? ' · pulling: ' + esc(j.pullBy.join(', ')) : ''}</p>` : ''}
               </div>
             </div>
+            ${(() => {
+              if (!j.mobSheet || !(j.mobSheet.lines || []).length) return '';
+              const p = AM.pullProgress(j);
+              return `<a class="pull-link ${p.sent ? 'sent' : p.waiting ? 'red' : 'ready'}" href="#/pull?job=${encodeURIComponent(j.id)}">
+                <strong>${p.sent ? 'Sent to the job' : p.waiting ? `${p.waiting} of ${p.total} waiting to be pulled` : 'All pulled, ready to send'}</strong>
+                <span>Open the pull list</span></a>`;
+            })()}
 
             ${suggest.length ? `<h4 class="grp">What a job this shape usually takes</h4>
             <div class="up-need">
