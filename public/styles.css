@@ -923,3 +923,20 @@ button, .btn, .btn-ghost, .btn-alt, [role="button"] { -webkit-tap-highlight-colo
 .btn.am-pressed { background: #17566a !important; }
 .btn-ghost.am-pressed, button.am-pressed:not(.btn):not(.btn-alt) { background: #e6f2f6 !important; border-color: var(--brand-2) !important; color: var(--brand-deep) !important; }
 .btn-alt.am-pressed { background: rgba(255,255,255,.32) !important; }
+
+/* Pull list (v105) */
+.tile.red { border-color: #c0392b; box-shadow: inset 0 0 0 2px #c0392b; }
+.tile.red strong { color: #c0392b; }
+.pull-link { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; margin: 8px 0; border-radius: 8px; text-decoration: none; color: inherit; border: 1px solid #ddd; }
+.pull-link.red { background: #fdecea; border-color: #c0392b; color: #8e1f14; }
+.pull-link.ready { background: #e8f6f9; border-color: #329dbb; }
+.pull-link.sent { background: #f4f4f3; }
+.pull-link span { font-size: 0.85em; text-decoration: underline; }
+.pull-list { display: flex; flex-direction: column; gap: 6px; }
+.pull-row { display: flex; justify-content: space-between; gap: 10px; padding: 10px; border: 1px solid #e3e3e1; border-radius: 8px; }
+.pull-row.waiting { border-left: 4px solid #c0392b; }
+.pull-row.done { border-left: 4px solid #2e8b57; opacity: 0.85; }
+.pull-need { font-size: 1.05em; margin: 2px 0; }
+.pull-act { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px; min-width: 120px; }
+.pull-ok { color: #2e8b57; font-weight: 600; text-align: right; }
+.linkish { background: none; border: 0; padding: 0 0 0 6px; color: #329dbb; text-decoration: underline; cursor: pointer; font: inherit; }
