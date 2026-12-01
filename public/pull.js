@@ -107,6 +107,16 @@
     await AM.saveCatalog();
   }
 
+  /* Takes a saved match away, so the line goes back to the app's guess (or
+     to not matched). For a line wrongly set to "tick it off by hand". */
+  async function clearMatch(key) {
+    S.catalog.settings = S.catalog.settings || {};
+    const map = { ...(S.catalog.settings.mobMap || {}) };
+    delete map[key];
+    S.catalog.settings.mobMap = map;
+    await AM.saveCatalog();
+  }
+
   const matchLabel = m => !m ? 'not matched yet'
     : m.skip ? 'not kept in the app, tick it off by hand'
     : m.group ? `any ${m.group}, scan the one that goes`
@@ -166,6 +176,11 @@
       const full = got >= l.qty - 0.0001;
       const unitPulls = (p.js.lines.get(l.key) || []).filter(x => x.itemId && isUnit(x.itemId));
       const machine = mt && (mt.group || (mt.itemId && isUnit(mt.itemId)));
+      /* Jen, 1 Dec: a line ticked off by hand has to be easy to set back to not
+         pulled when it was a mistake. A plain button, not a small link, and it
+         also shows on a machine line part way through being scanned. */
+      const undoBtn = got > 0
+        ? `<button class="btn-ghost pl-undo" data-key="${esc(l.key)}">${mt && mt.skip ? 'Undo, not pulled' : 'Undo'}</button>` : '';
       return `<div class="pull-row ${full ? 'done' : 'waiting'}" data-key="${esc(l.key)}">
         <div class="pull-main">
           <strong>${esc(l.name)}</strong>
@@ -176,10 +191,10 @@
         </div>
         <div class="pull-act">
           ${full
-            ? `<span class="pull-ok">Pulled and ready</span><button class="linkish pl-undo" data-key="${esc(l.key)}">Undo</button>`
+            ? `<span class="pull-ok">${mt && mt.skip ? 'Ticked off by hand' : 'Pulled and ready'}</span>${undoBtn}`
             : machine
-              ? `<button class="btn pl-scan" data-key="${esc(l.key)}">Scan ${l.qty - unitPulls.length > 1 ? 'the next one' : 'it'}</button>`
-              : `<button class="btn pl-go" data-key="${esc(l.key)}" ${mt ? '' : 'disabled'}>Pulled and ready</button>`}
+              ? `<button class="btn pl-scan" data-key="${esc(l.key)}">Scan ${l.qty - unitPulls.length > 1 ? 'the next one' : 'it'}</button>${undoBtn}`
+              : `<button class="btn pl-go" data-key="${esc(l.key)}" ${mt ? '' : 'disabled'}>${mt && mt.skip ? 'Tick off by hand' : 'Pulled and ready'}</button>${undoBtn}`}
         </div>
       </div>`;
     };
@@ -235,19 +250,27 @@
       const ps = progress(j).js.lines.get(b.dataset.key) || [];
       if (!ps.length) return;
       await AM.recordMany(ps.map(x => ({ type: 'UNPULL', pullId: x.id, jobId })));
-      AM.toast('Back to waiting. Put it back on the shelf if it came off.');
+      AM.toast(ps.some(x => x.itemId)
+        ? 'Set back to not pulled. Put it back on the shelf if it came off.'
+        : 'Set back to not pulled.');
     });
 
     $$('.pl-match').forEach(b => b.onclick = () => {
       const l = lineOf(b.dataset.key); if (!l) return;
+      const saved = ((S.catalog.settings || {}).mobMap || {})[l.key];
+      const cur = matchOf(l);
       AM.modal(`
         <h3>${esc(l.name)}</h3>
         <p class="muted small">Which shop item is this? Saved once and used on every job's sheet.</p>
         <button class="btn" id="mtPick">Pick it off the list</button>
-        <button class="btn-ghost" id="mtSkip">Not kept in the app (tick it off by hand)</button>
+        ${cur && cur.skip ? '' : '<button class="btn-ghost" id="mtSkip">Not kept in the app (tick it off by hand)</button>'}
+        ${saved ? '<button class="btn-ghost" id="mtClear">Clear the match (back to not matched)</button>' : ''}
         <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button>
       `, el => {
-        $('#mtSkip', el).onclick = async () => { AM.closeModal(); await setMatch(l.key, { skip: true }); AM.render(); };
+        const sk = $('#mtSkip', el);
+        if (sk) sk.onclick = async () => { AM.closeModal(); await setMatch(l.key, { skip: true }); AM.render(); };
+        const cl = $('#mtClear', el);
+        if (cl) cl.onclick = async () => { AM.closeModal(); await clearMatch(l.key); AM.render(); };
         $('#mtPick', el).onclick = () => {
           AM.closeModal();
           AM.pickList(async id => {
