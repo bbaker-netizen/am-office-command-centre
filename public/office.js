@@ -455,6 +455,7 @@
           <button class="btn-ghost" id="shAll">Open every group</button>
           <button class="btn" id="shDl">Download this list</button>
           <a class="btn-ghost" href="#/sheet">Bring a filled-in sheet back in</a>
+          <a class="btn" href="#/receipt">Stock in from a receipt photo</a>
           <a class="btn-ghost" href="#/add">Add a material</a>
           <a class="btn-ghost" href="#/labels?kind=shelf&from=shelf">Print the material stickers</a>
         </div>
@@ -2057,6 +2058,9 @@
   /* An array, not an object: keys that look like numbers get reordered by the
      language itself, which quietly put Jen's sheet fourth in her own list. */
   const SHEETS = [
+    /* Jen, 2 Dec 2026: the name badges she buys now. 2 across, 4 down, the
+       pitch Avery gives Word for 5395 (3.75 across, 2.5 down). */
+    ['5395', { name: 'Avery 5395 name badges · 8 per sheet · 2⅓ × 3⅜ in', cols: 2, rows: 4, w: 3.375, h: 2.333, top: 0.5833, left: 0.6875, gapX: 0.375, gapY: 0.167, size: 'lg' }],
     /* The full sheet Jen buys: one big label, no die cut, so the grid is ours
        to choose and they cut them apart. Eight to a page, cut lines printed. */
     ['5165-8', { name: 'Avery 5165 full sheet · 8 to a page, cut them · 3.9 × 2.5 in', cols: 2, rows: 4, w: 3.9, h: 2.5, top: 0.3, left: 0.3, gapX: 0.2, gapY: 0.15, size: 'lg', cut: true }],
@@ -2066,7 +2070,36 @@
     ['5167', { name: 'Avery 5167 · 80 per sheet · 1¾ × ½ in', cols: 4, rows: 20, w: 1.75, h: 0.5, top: 0.5, left: 0.28125, gapX: 0.3, gapY: 0, size: 'xs' }],
     ['plain', { name: 'Plain paper, cut them out', cols: 3, rows: 8, w: 2.5, h: 1.25, top: 0.5, left: 0.4, gapX: 0.2, gapY: 0.2, size: 'sm', cut: true }]
   ];
-  const sheetById = k => (SHEETS.find(x => x[0] === k) || SHEETS[0])[1];
+  /* Sheets the office set up itself (Jen, 2 Dec 2026: "add a setting where I
+     pick the Avery label size myself"). Kept in the catalog settings, so every
+     office computer sees the same list. Typed in exactly as Word shows them:
+     Mailings, Labels, Options, the Avery number, Details. */
+  const ownSheets = () => ((S.catalog.settings && S.catalog.settings.labelSheets) || [])
+    .filter(x => x && x.key && x.cols > 0 && x.rows > 0 && x.w > 0 && x.h > 0);
+  const sizeFor = h => h < 0.75 ? 'xs' : h < 1.5 ? 'sm' : 'lg';
+  const fromOwn = o => ({
+    name: o.name + ' · ' + (o.cols * o.rows) + ' per sheet · ' + o.h + ' × ' + o.w + ' in (yours)',
+    cols: o.cols, rows: o.rows, w: o.w, h: o.h, top: o.top || 0, left: o.left || 0,
+    gapX: Math.max(0, (o.pitchX || o.w) - o.w), gapY: Math.max(0, (o.pitchY || o.h) - o.h),
+    size: sizeFor(o.h), own: true
+  });
+  const allSheets = () => ownSheets().map(o => [o.key, fromOwn(o)]).concat(SHEETS);
+  const sheetById = k => (allSheets().find(x => x[0] === k) || SHEETS[0])[1];
+  /* The sheet last printed on, so nobody has to pick it again every time. */
+  const LB_SHEET_KEY = 'am-label-sheet';
+  const lastSheet = () => { try { return localStorage.getItem(LB_SHEET_KEY) || ''; } catch (e) { return ''; } };
+  const rememberSheet = k => { try { localStorage.setItem(LB_SHEET_KEY, k); } catch (e) {} };
+  /* Does a sheet fit on a letter page. Caught before printing, not after. */
+  function sheetProblem(o) {
+    const right = o.left + o.cols * o.w + (o.cols - 1) * Math.max(0, o.pitchX - o.w);
+    const bottom = o.top + o.rows * o.h + (o.rows - 1) * Math.max(0, o.pitchY - o.h);
+    if (o.pitchX < o.w - 0.001) return 'Horizontal pitch cannot be smaller than the label width.';
+    if (o.pitchY < o.h - 0.001) return 'Vertical pitch cannot be smaller than the label height.';
+    if (right > 8.5 + 0.01) return `That runs to ${right.toFixed(2)} in across, wider than the 8.5 in page. Check the numbers.`;
+    if (bottom > 11 + 0.01) return `That runs to ${bottom.toFixed(2)} in down, longer than the 11 in page. Check the numbers.`;
+    return '';
+  }
+  AM.labelSheetProblem = sheetProblem;
 
   /* Which stickers are ticked to print. Ticks survive the filter box and the
      background redraw, so "these four, on one sheet, tonight" works: tick
@@ -2674,14 +2707,19 @@
             </select></label>
           <label class="fld">Sticker sheet
             <select id="lbSheet">
-              ${SHEETS.map(([k, v]) => `<option value="${k}">${esc(v.name)}</option>`).join('')}
+              ${(() => { const pick = lastSheet(); const known = allSheets().some(x => x[0] === pick);
+                return allSheets().map(([k, v]) => `<option value="${esc(k)}" ${(known ? pick === k : k === SHEETS[0][0]) ? 'selected' : ''}>${esc(v.name)}</option>`).join(''); })()}
             </select></label>
           <label class="fld">Start at sticker<input id="lbStart" type="number" min="1" value="1"></label>
           <button class="btn" id="lbGo">Build the sheet</button>
           <button class="btn-ghost" id="lbPrint">Print</button>
         </div>
+        <div class="row list-acts">
+          <label class="chk"><input type="checkbox" id="lbOutline"> Test page: boxes only, on plain paper</label>
+          <button class="btn-ghost" id="lbSizes">My label sizes</button>
+        </div>
         <p class="muted small" id="lbCount"></p>
-        <p class="muted small"><b>Print at 100%, page scaling off</b>, or nothing lines up.</p>
+        <p class="muted small"><b>Print at 100%, page scaling off</b>, or nothing lines up. New labels? Print the test page on plain paper and hold it over a label sheet against a window first.</p>
       </div>
       <div class="panel no-print" id="lbPickPanel">
         <div class="panel-head">
@@ -2705,6 +2743,87 @@
       <div id="lbOut"></div>
     </div>`;
   };
+
+  /* Setting up a sheet size, so a new box of labels does not need Bruce. */
+  function sizesModal() {
+    const own = ownSheets();
+    const n = id => parseFloat(($('#' + id) || {}).value);
+    AM.modal(`
+      <h3>My label sizes</h3>
+      <p class="muted small">Find the numbers in Word: <b>Mailings</b>, <b>Labels</b>, <b>Options</b>, pick the Avery number, then <b>Details</b>. Or on avery.com, search the number and look under Template Specifications. All in inches.</p>
+      ${own.length ? `<table class="tbl"><thead><tr><th>Sheet</th><th class="n">Per sheet</th><th class="n">Size</th><th></th></tr></thead><tbody>
+        ${own.map(o => `<tr><td><strong>${esc(o.name)}</strong></td><td class="n">${o.cols * o.rows}</td><td class="n">${o.h} × ${o.w}</td>
+          <td><button class="btn-ghost lsDel" data-k="${esc(o.key)}">Remove</button></td></tr>`).join('')}
+      </tbody></table>` : ''}
+      <h4>Add a sheet</h4>
+      <label class="fld">Start from the numbers of
+        <select id="lsFrom"><option value="">nothing, I will type them</option>
+          ${SHEETS.filter(([k, v]) => !v.cut).map(([k, v]) => `<option value="${esc(k)}">${esc(v.name)}</option>`).join('')}
+        </select></label>
+      <label class="fld">Name<input id="lsName" placeholder="for example Avery 5395" autocomplete="off"></label>
+      <div class="grid2">
+        <label class="fld">Number across<input id="lsCols" type="number" min="1" step="1"></label>
+        <label class="fld">Number down<input id="lsRows" type="number" min="1" step="1"></label>
+        <label class="fld">Label width<input id="lsW" type="number" min="0" step="0.001"></label>
+        <label class="fld">Label height<input id="lsH" type="number" min="0" step="0.001"></label>
+        <label class="fld">Top margin<input id="lsTop" type="number" min="0" step="0.001"></label>
+        <label class="fld">Side margin<input id="lsLeft" type="number" min="0" step="0.001"></label>
+        <label class="fld">Horizontal pitch<input id="lsPX" type="number" min="0" step="0.001"></label>
+        <label class="fld">Vertical pitch<input id="lsPY" type="number" min="0" step="0.001"></label>
+      </div>
+      <p class="muted small">Pitch is a label plus the gap to the next one. With no gap, the pitch is the same as the label.</p>
+      <p class="small" id="lsSay"></p>
+      <div class="row"><button class="btn big" id="lsSave">Save this size</button>
+      <button class="btn-ghost" onclick="AM.closeModal()">Close</button></div>
+    `, el => {
+      const read = () => ({ name: ($('#lsName', el).value || '').trim(), cols: Math.round(n('lsCols')), rows: Math.round(n('lsRows')),
+        w: n('lsW'), h: n('lsH'), top: n('lsTop') || 0, left: n('lsLeft') || 0, pitchX: n('lsPX'), pitchY: n('lsPY') });
+      const say = () => {
+        const o = read(), out = $('#lsSay', el);
+        if (!(o.cols > 0 && o.rows > 0 && o.w > 0 && o.h > 0)) { out.textContent = ''; return; }
+        if (!(o.pitchX > 0)) o.pitchX = o.w;
+        if (!(o.pitchY > 0)) o.pitchY = o.h;
+        const p = sheetProblem(o);
+        out.className = 'small ' + (p ? 'bad-text' : 'good-text');
+        out.textContent = p || `Fits the page: ${o.cols * o.rows} labels, ${o.h} × ${o.w} in.`;
+      };
+      $$('input', el).forEach(i => i.oninput = say);
+      $('#lsFrom', el).onchange = () => {
+        const k = $('#lsFrom', el).value; if (!k) return;
+        const v = sheetById(k);
+        const put = (id, x) => { $('#' + id, el).value = String(+Number(x).toFixed(4)); };
+        $('#lsName', el).value = v.name.split(' · ')[0];
+        put('lsCols', v.cols); put('lsRows', v.rows); put('lsW', v.w); put('lsH', v.h);
+        put('lsTop', v.top); put('lsLeft', v.left); put('lsPX', v.w + v.gapX); put('lsPY', v.h + v.gapY);
+        say();
+      };
+      $$('.lsDel', el).forEach(b => b.onclick = async () => {
+        S.catalog.settings = S.catalog.settings || {};
+        S.catalog.settings.labelSheets = ownSheets().filter(x => x.key !== b.dataset.k);
+        await AM.saveCatalog();
+        AM.closeModal(); AM.render();
+      });
+      $('#lsSave', el).onclick = async () => {
+        const o = read();
+        if (!o.name) { AM.toast('Give it a name, like Avery 5395.', 'warn'); return; }
+        if (!(o.cols > 0 && o.rows > 0)) { AM.toast('How many across and how many down?', 'warn'); return; }
+        if (!(o.w > 0 && o.h > 0)) { AM.toast('Type the label width and height.', 'warn'); return; }
+        if (!(o.pitchX > 0)) o.pitchX = o.w;
+        if (!(o.pitchY > 0)) o.pitchY = o.h;
+        const p = sheetProblem(o);
+        if (p) { AM.toast(p, 'bad'); return; }
+        const key = 'own-' + Date.now().toString(36);
+        S.catalog.settings = S.catalog.settings || {};
+        S.catalog.settings.labelSheets = ownSheets().concat([{ key, ...o, addedBy: S.me || '', addedAt: AM.nowISO() }]);
+        const saved = await AM.saveCatalog();
+        if (saved === false) return;
+        rememberSheet(key);
+        AM.closeModal();
+        AM.toast(`${o.name} saved. It is picked on Sticker sheet now. Print the test page first.`);
+        AM.render();
+      };
+    });
+  }
 
   AM.after['#/labels'] = function () {
     const draw = () => {
@@ -2775,6 +2894,23 @@
       };
 
       const per = sheet.cols * sheet.rows;
+      const at = (i) => {
+        const c = i % sheet.cols, r = Math.floor(i / sheet.cols);
+        return `left:${(sheet.left + c * (sheet.w + sheet.gapX)).toFixed(4)}in;top:${(sheet.top + r * (sheet.h + sheet.gapY)).toFixed(4)}in;width:${sheet.w}in;height:${sheet.h}in`;
+      };
+      /* The test page: every label drawn as an empty numbered box, so a new
+         sheet can be checked on plain paper before a real one is spent. */
+      if ($('#lbOutline') && $('#lbOutline').checked) {
+        let t = `<div class="sheet">`;
+        for (let i = 0; i < per; i++) t += `<div class="lb test" style="${at(i)}"><span>${i + 1}</span></div>`;
+        out.className = 'sheets';
+        out.innerHTML = t + `</div>`;
+        $('#lbCount').textContent = `Test page for this sheet: ${per} boxes. Print it on plain paper, hold it over a label sheet against a window, and every box should sit on a label.`;
+        return;
+      }
+      /* A big label that is not very wide (the 5395 badge is 3⅜ in): smaller
+         words, or a ten letter tag runs off the edge. */
+      const narrow = sheet.size === 'lg' && sheet.w < 3.6 ? 'narrow' : '';
       const cells = new Array(skip).fill(null).concat(list);
       const pages = Math.max(1, Math.ceil(cells.length / per));
       let html = '';
@@ -2783,10 +2919,7 @@
         for (let i = 0; i < per; i++) {
           const x = cells[p * per + i];
           if (!x) continue;
-          const c = i % sheet.cols, r = Math.floor(i / sheet.cols);
-          const left = sheet.left + c * (sheet.w + sheet.gapX);
-          const top = sheet.top + r * (sheet.h + sheet.gapY);
-          html += `<div class="lb ${sheet.size} ${sheet.cut ? 'cut' : ''}" style="left:${left}in;top:${top}in;width:${sheet.w}in;height:${sheet.h}in">${face(x)}</div>`;
+          html += `<div class="lb ${sheet.size} ${narrow} ${sheet.cut ? 'cut' : ''}" style="${at(i)}">${face(x)}</div>`;
         }
         html += `</div>`;
       }
@@ -2837,10 +2970,13 @@
     $('#lbAllShown').onclick = () => { $$('.lbTick').forEach(cb => lbTicked.add(cb.dataset.id)); draw(); };
     $('#lbNone').onclick = () => { lbTicked.clear(); draw(); };
 
-    ['lbKind', 'lbSheet', 'lbStart', 'lbFilter'].forEach(id => {
+    ['lbKind', 'lbSheet', 'lbStart', 'lbFilter', 'lbOutline'].forEach(id => {
       const el = $('#' + id);
       if (el) el.oninput = draw;
     });
+    $('#lbOutline').onchange = draw;
+    $('#lbSheet').onchange = () => { rememberSheet($('#lbSheet').value); draw(); };
+    $('#lbSizes').onclick = () => sizesModal();
     $('#lbGo').onclick = draw;
     $('#lbPrint').onclick = () => window.print();
     draw();

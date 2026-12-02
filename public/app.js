@@ -494,7 +494,7 @@ const S = AM.state = {
    application down at load with nothing on the screen to say why, which is a
    bad trade for a wrapper that is only there to add one header. */
 const _fetch = (typeof window.fetch === 'function') ? window.fetch.bind(window) : null;
-const isOurApi = u => /(^|\/)api\/(sync|jobtread|qbo)\b/.test(String(u || ''));
+const isOurApi = u => /(^|\/)api\/(sync|jobtread|qbo|receipt)\b/.test(String(u || ''));
 
 if (_fetch) window.fetch = function (input, init) {
   const url = typeof input === 'string' ? input : (input && input.url) || '';
@@ -1671,7 +1671,7 @@ const OFFICE_TABS = [
 ];
 
 // Reachable, and part of the office, but never on the bar.
-const SETTINGS_ROUTES = ['#/setup', '#/labels', '#/link', '#/add', '#/sheet'];
+const SETTINGS_ROUTES = ['#/setup', '#/labels', '#/link', '#/add', '#/sheet', '#/receipt'];
 
 const OFFICE_ROUTES = new Set([...OFFICE_TABS.map(t => t[0]), ...SETTINGS_ROUTES]);
 AM.isOffice = r => OFFICE_ROUTES.has(r);
@@ -1838,7 +1838,7 @@ AM.wrapTables = wrapTables;
 function typedInputs(view) {
   return [...view.querySelectorAll('input, textarea')]
     .filter(el => el.id && el.dataset.typed === '1' &&
-      el.type !== 'checkbox' && el.type !== 'radio');
+      el.type !== 'checkbox' && el.type !== 'radio' && el.type !== 'file');
 }
 
 function holdingTyping(view) {
@@ -1846,7 +1846,7 @@ function holdingTyping(view) {
   if (!a || !view.contains(a)) return false;
   const tag = a.tagName;
   if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
-  if (a.type === 'checkbox' || a.type === 'radio' || a.type === 'button') return false;
+  if (a.type === 'checkbox' || a.type === 'radio' || a.type === 'button' || a.type === 'file') return false;
   return a.dataset.typed === '1' || (a.value != null && a.value !== '');
 }
 
