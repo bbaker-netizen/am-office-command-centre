@@ -207,7 +207,8 @@ function packOf(item) {
      Reading it off the name covers most of the list for free; this is how the
      rest gets settled permanently, once, by somebody who has the box in hand. */
   if (item.packSize > 1) {
-    return { size: Number(item.packSize), piece: item.packPiece || piecesWord(item), source: 'stated' };
+    const inside = boxOpensInto(item);
+    return { size: Number(item.packSize), piece: item.packPiece || (inside ? uomWord(inside.uom, 2) : piecesWord(item)), source: 'stated', into: inside ? inside.id : null };
   }
   if (!item.name) return null;
   const hits = [];
@@ -231,6 +232,45 @@ function packOf(item) {
   return { size: hit.size, piece: piecesWord(item), source: 'name' };
 }
 AM.packOf = packOf;
+
+/* A BOX AND ITS SINGLES ON ONE COUNT (Jen, 2026-12-03)
+   "The way Home Depot sells a whole box, or opens one and sells the rolls on
+   their own, and it all comes off the same count." SUP-11 is a box of 18 rolls
+   of 3" blue tape and CON-08 is one roll. The box keeps its own sticker so one
+   scan takes a full box, but it has no count of its own: every movement on the
+   box is 18 rolls on CON-08. Set on the box with "How many in one" (18) and
+   "Opens into" (CON-08). */
+function boxOpensInto(item) {
+  if (!item || !item.opensInto || !(item.packSize > 1)) return null;
+  const t = ((S.catalog && S.catalog.stock) || []).find(x => x.id === item.opensInto);
+  if (!t || t.id === item.id || t.opensInto) return null;    // one level only, never a loop
+  return t;
+}
+AM.boxOpensInto = boxOpensInto;
+
+/* A stock movement as the count sees it: a box becomes its singles. Only the
+   shelf arithmetic reads it this way; the log still says a box went. */
+function asCounted(e, stockById) {
+  const it = stockById ? stockById.get(e.itemId) : null;
+  const t = it && boxOpensInto(it);
+  if (!t) return e;
+  const n = Number(it.packSize);
+  const out = { ...e, itemId: t.id, qty: (e.qty || 0) * n, box: { id: it.id, qty: e.qty || 0, size: n } };
+  if (e.unitCost) out.unitCost = Math.round(e.unitCost / n * 10000) / 10000;
+  return out;
+}
+AM.asCounted = e => asCounted(e, new Map(((S.catalog && S.catalog.stock) || []).map(s => [s.id, s])));
+
+/* What is on the shelf for this line. For a box, the singles' count said in
+   boxes (2.5 boxes is two boxes and nine loose rolls). */
+AM.onHandOf = function (id) {
+  const d = derive();
+  const it = ((S.catalog && S.catalog.stock) || []).find(x => x.id === id);
+  const t = it && boxOpensInto(it);
+  if (!t) return d.onHand.get(id);
+  const n = d.onHand.get(t.id);
+  return n == null ? null : n / Number(it.packSize);
+};
 
 /* WORKING OUT A PACK SIZE NOBODY WROTE DOWN
    A box of discrete things with no count on it is the one case left where the
@@ -494,7 +534,7 @@ const S = AM.state = {
    application down at load with nothing on the screen to say why, which is a
    bad trade for a wrapper that is only there to add one header. */
 const _fetch = (typeof window.fetch === 'function') ? window.fetch.bind(window) : null;
-const isOurApi = u => /(^|\/)api\/(sync|jobtread|qbo|receipt)\b/.test(String(u || ''));
+const isOurApi = u => /(^|\/)api\/(sync|jobtread|qbo|receipt|shop-ask)\b/.test(String(u || ''));
 
 if (_fetch) window.fetch = function (input, init) {
   const url = typeof input === 'string' ? input : (input && input.url) || '';
@@ -605,7 +645,8 @@ function derive() {
     l.lastAt = e.at;
   };
 
-  for (const e of S.events) {
+  for (const raw of S.events) {
+    const e = raw.itemId && stockById.has(raw.itemId) ? asCounted(raw, stockById) : raw;
     switch (e.type) {
 
       case 'ISSUE': {
@@ -795,6 +836,7 @@ function derive() {
   // Seed the shelf counts from whatever the shop wrote on the master list, so
   // the app is not empty on day one before the first count happens.
   for (const s of cat.stock) {
+    if (boxOpensInto(s)) continue;     // a box is counted on its singles
     if (!onHand.has(s.id) && s.onHand != null) onHand.set(s.id, s.onHand);
   }
 
@@ -813,9 +855,11 @@ function derive() {
      "not counted, 45 have gone out since", which is true and is a prompt to go
      and count it. */
   const established = new Set();
-  for (const s of cat.stock) if (s.onHand != null) established.add(s.id);
-  for (const e of S.events) {
-    if (e.type === 'COUNT' || e.type === 'RECEIVE') established.add(e.itemId);
+  for (const s of cat.stock) if (s.onHand != null && !boxOpensInto(s)) established.add(s.id);
+  for (const raw of S.events) {
+    if (raw.type !== 'COUNT' && raw.type !== 'RECEIVE') continue;
+    const e = raw.itemId && stockById.has(raw.itemId) ? asCounted(raw, stockById) : raw;
+    established.add(e.itemId);
   }
   const movedSince = new Map();
   for (const id of onHand.keys()) {

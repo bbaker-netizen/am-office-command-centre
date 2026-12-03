@@ -1689,10 +1689,12 @@
   function arrivedModal(id, after) {
     const s = S.catalog.stock.find(x => String(x.id) === String(id));
     if (!s) { AM.toast('That is a machine, not a shelf item. Machines come in through Settings.', 'warn'); return; }
-    const n = AM.derive().onHand.get(s.id);
+    const n = AM.onHandOf ? AM.onHandOf(s.id) : AM.derive().onHand.get(s.id);
+    const into = AM.boxOpensInto && AM.boxOpensInto(s);
     AM.modal(`
       <h3>${esc(s.name)}</h3>
-      <p class="muted small">${esc(s.id)} · ${n == null ? 'never counted' : qty(n) + ' ' + esc(s.uom || '') + ' on the shelf now'}</p>
+      <p class="muted small">${esc(s.id)} · ${n == null ? 'never counted' : qty(Math.round(n * 100) / 100) + ' ' + esc(s.uom || '') + ' on the shelf now'}</p>
+      ${into ? `<p class="muted small">One ${esc(AM.uomWord(s.uom, 1) || 'box')} is ${esc(s.packSize)} on ${esc(into.id)}'s count.</p>` : ''}
       <label class="fld">How many arrived
         <input id="inQty" type="number" inputmode="decimal" step="0.25" placeholder="0"></label>
       <p class="muted small">Count what is actually in the box, not what the packing slip says. If they shorted you, this is where the shop finds out.</p>

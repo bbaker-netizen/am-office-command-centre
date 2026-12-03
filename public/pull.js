@@ -15,7 +15,18 @@
    the ordinary ISSUE movements, so the history and the job's costs read the
    same as a load scanned at the van.
 
-   Events: PULL { jobId, line, itemId|null, qty }, UNPULL { pullId }, SEND { jobId }. */
+   Events: PULL { jobId, line, itemId|null, qty }, UNPULL { pullId }, SEND { jobId },
+   PULLQTY { jobId, line, qty, sheetQty } (how many are going, set at the shop).
+
+   2026-12-03 (Jen):
+   - How many can be changed before it is pulled (not enough on the shelf, or
+     only half going now). The sheet's number stays on show. If the PM then
+     changes that line in JobTread, the PM's new number wins.
+   - A match can be set by scanning the item's sticker, not only off the list.
+   - "Not in the app" asks what it is and what it is for, and emails the office
+     so it can be set up with a tag, a unit and a count.
+   - Something scanned out through Mobilize to the same job counts against the
+     list, so the list and the van agree whichever way it went. */
 
 'use strict';
 
@@ -31,7 +42,18 @@
   function pullState() {
     const pulls = new Map();          // pull event id -> pull
     const sentAt = new Map();         // jobId -> last SEND time
+    const qtySet = new Map();         // jobId -> Map(line -> PULLQTY)
+    const issued = new Map();         // jobId -> ISSUEs through Mobilize since the last send
     for (const e of S.events) {
+      if (e.type === 'PULLQTY') {
+        const m = qtySet.get(e.jobId) || new Map();
+        m.set(e.line, e); qtySet.set(e.jobId, m);
+        continue;
+      }
+      if (e.type === 'ISSUE' && e.jobId && e.via !== 'pull list') {
+        const l = issued.get(e.jobId) || []; l.push(e); issued.set(e.jobId, l);
+      }
+      if (e.type === 'SEND') issued.delete(e.jobId);
       if (e.type === 'PULL') pulls.set(e.id, { ...e, live: true });
       else if (e.type === 'UNPULL' && pulls.has(e.pullId)) pulls.get(e.pullId).live = false;
       else if (e.type === 'SEND') {
@@ -59,7 +81,7 @@
       }
       byJob.set(p.jobId, j);
     }
-    return { byJob, unitHold, stockHeld, sentAt };
+    return { byJob, unitHold, stockHeld, sentAt, qtySet, issued };
   }
   AM.pullState = pullState;
 
@@ -100,6 +122,7 @@
     return guess(l);
   }
   AM.mobMatch = matchOf;
+  AM.pullTarget = (j, l) => targetOf(progress(j).js, l);
 
   async function setMatch(key, m) {
     S.catalog.settings = S.catalog.settings || {};
@@ -124,12 +147,47 @@
 
   /* ------------------------------------------------------------- per job --- */
 
+  /* How many of a line are going: the sheet's number, unless the shop changed
+     it. A change only stands while the sheet still says what it said then. */
+  function targetOf(js, l) {
+    const o = js.qtySet && js.qtySet.get(l.key);
+    return o && Number(o.sheetQty) === Number(l.qty) && o.qty >= 0 ? o.qty : l.qty;
+  }
+
+  /* What went out through Mobilize to this job, shared out over the lines it
+     answers. A box counts as its singles. A machine counts against a line for
+     its group. Each movement counts once, against the first line that wants it. */
+  function mobilized(lines, issued) {
+    const pool = new Map();
+    for (const raw of issued || []) {
+      const e = AM.asCounted ? AM.asCounted(raw) : raw;
+      const u = unitById(e.itemId);
+      const k = u ? 'g:' + (u.group || u.name) : 's:' + e.itemId;
+      pool.set(k, (pool.get(k) || 0) + (u ? 1 : (e.qty || 0)));
+    }
+    const out = new Map();
+    for (const l of lines) {
+      const mt = matchOf(l);
+      if (!mt || mt.skip) continue;     // a guess counts too: the scan names the exact item
+      const k = mt.group ? 'g:' + mt.group : unitById(mt.itemId) ? 'g:' + (unitById(mt.itemId).group || '') : 's:' + mt.itemId;
+      const have = pool.get(k) || 0;
+      if (!(have > 0)) continue;
+      const take = Math.min(have, Math.max(0, l.want - l.got));
+      if (take > 0) { out.set(l.key, take); pool.set(k, have - take); }
+    }
+    return out;
+  }
+
   /* How far along a job's pull is. */
   function progress(j, st) {
+    st = st || pullState();
     const lines = (j.mobSheet && j.mobSheet.lines) || [];
-    const js = (st || pullState()).byJob.get(j.id) || { lines: new Map(), sent: [] };
+    const base = st.byJob.get(j.id) || { lines: new Map(), sent: [] };
+    const js = { ...base, qtySet: st.qtySet.get(j.id) || new Map() };
+    const want = lines.map(l => ({ key: l.key, l, want: targetOf(js, l), got: pulledQty(js, l) }));
+    js.mob = js.sent.length && !base.lines.size ? new Map() : mobilized(want.map(x => ({ ...x.l, want: x.want, got: x.got })), st.issued.get(j.id));
     let done = 0;
-    for (const l of lines) if (pulledQty(js, l) >= l.qty - 0.0001) done++;
+    for (const x of want) if (x.got + (js.mob.get(x.key) || 0) >= x.want - 0.0001) done++;
     const sent = js.sent.length > 0 && js.lines.size === 0;
     return { total: lines.length, done, waiting: lines.length - done, sent, js };
   }
@@ -173,7 +231,10 @@
     const row = l => {
       const mt = matchOf(l);
       const got = pulledQty(p.js, l);
-      const full = got >= l.qty - 0.0001;
+      const viaMob = p.js.mob.get(l.key) || 0;
+      const want = targetOf(p.js, l);
+      const changed = want !== l.qty ? p.js.qtySet.get(l.key) : null;
+      const full = got + viaMob >= want - 0.0001;
       const unitPulls = (p.js.lines.get(l.key) || []).filter(x => x.itemId && isUnit(x.itemId));
       const machine = mt && (mt.group || (mt.itemId && isUnit(mt.itemId)));
       /* Jen, 1 Dec: a line ticked off by hand has to be easy to set back to not
@@ -184,16 +245,21 @@
       return `<div class="pull-row ${full ? 'done' : 'waiting'}" data-key="${esc(l.key)}">
         <div class="pull-main">
           <strong>${esc(l.name)}</strong>
-          <div class="pull-need">${esc(qty(l.qty))}${l.unit ? ' ' + esc(l.unit) : ''}${got && !full ? ` · ${esc(qty(got))} pulled so far` : ''}</div>
+          <div class="pull-need">${changed
+            ? `<strong>${esc(qty(want))}</strong>${l.unit ? ' ' + esc(l.unit) : ''} going <span class="muted small">(sheet says ${esc(qty(l.qty))}, changed by ${esc(changed.by || 'the shop')})</span>`
+            : `${esc(qty(l.qty))}${l.unit ? ' ' + esc(l.unit) : ''}`}${got && !full ? ` · ${esc(qty(got))} pulled so far` : ''}
+            ${!p.sent && !full && !(mt && mt.skip) ? `<button class="linkish pl-qty" data-key="${esc(l.key)}">Change how many</button>` : ''}</div>
+          ${viaMob ? `<div class="muted small">${esc(qty(viaMob))} already sent through Mobilize</div>` : ''}
+          ${mt && mt.skip && mt.asked ? `<div class="muted small">Office asked to set it up: ${esc(mt.asked.what)}</div>` : ''}
           <div class="muted small ${!mt ? 'warn-text' : ''}">${esc(matchLabel(mt))}${mt && mt.guess ? ' · a guess, check it' : ''}
             <button class="linkish pl-match" data-key="${esc(l.key)}">${mt ? 'Change' : 'Match it'}</button></div>
           ${unitPulls.length ? `<div class="muted small">Pulled: ${unitPulls.map(x => esc(x.itemId)).join(', ')}</div>` : ''}
         </div>
         <div class="pull-act">
           ${full
-            ? `<span class="pull-ok">${mt && mt.skip ? 'Ticked off by hand' : 'Pulled and ready'}</span>${undoBtn}`
+            ? `<span class="pull-ok">${mt && mt.skip ? 'Ticked off by hand' : got ? 'Pulled and ready' : 'Sent through Mobilize'}</span>${undoBtn}`
             : machine
-              ? `<button class="btn pl-scan" data-key="${esc(l.key)}">Scan ${l.qty - unitPulls.length > 1 ? 'the next one' : 'it'}</button>${undoBtn}`
+              ? `<button class="btn pl-scan" data-key="${esc(l.key)}">Scan ${want - unitPulls.length - viaMob > 1 ? 'the next one' : 'it'}</button>${undoBtn}`
               : `<button class="btn pl-go" data-key="${esc(l.key)}" ${mt ? '' : 'disabled'}>${mt && mt.skip ? 'Tick off by hand' : 'Pulled and ready'}</button>${undoBtn}`}
         </div>
       </div>`;
@@ -228,6 +294,44 @@
     </div>`;
   };
 
+  /* Jen, 2026-12-03: "If someone picks Not in the app, can it ask them what
+     the item is and what it's for? Then send me an email with the information
+     and who sent it, so I can set it up properly with a tag, unit and counts."
+     The line is still ticked off by hand straight away, so the pull is not
+     held up waiting for the office. */
+  function askNotInApp(l, jobId) {
+    AM.modal(`
+      <h3>Not in the app: ${esc(l.name)}</h3>
+      <p class="muted small">Tell the office what it is, so it can be set up with a tag, a unit and a count. You can still tick it off by hand straight away.</p>
+      <label class="fld">What is it?<input id="naWhat" autocomplete="off" placeholder="brand, size, colour, how it comes (box, roll, each)"></label>
+      <label class="fld">What is it for?<input id="naFor" autocomplete="off" placeholder="what the crew uses it for on site"></label>
+      <p class="bad small" id="naWarn"></p>
+      <div class="row"><button class="btn big" id="naGo">Send to the office</button>
+        <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button></div>
+    `, el => {
+      $('#naGo', el).onclick = async () => {
+        const what = $('#naWhat', el).value.trim(), forWhat = $('#naFor', el).value.trim();
+        if (!what) { $('#naWarn', el).textContent = 'Say what it is.'; return; }
+        if (!forWhat) { $('#naWarn', el).textContent = 'Say what it is for.'; return; }
+        const btn = $('#naGo', el); btn.disabled = true; btn.textContent = 'Sending…';
+        const asked = { what: what.slice(0, 300), forWhat: forWhat.slice(0, 300), by: S.me || '', at: AM.nowISO() };
+        await setMatch(l.key, { skip: true, asked });
+        let mailed = false, why = '';
+        try {
+          const r = await fetch('/api/shop-ask', { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ what: asked.what, forWhat: asked.forWhat, sheetLine: l.key, job: AM.jobLabel(jobId), by: S.me || '' }) });
+          const b = await r.json().catch(() => ({}));
+          mailed = r.ok && b.ok; why = b.message || '';
+        } catch (e) { why = navigator.onLine === false ? 'no signal' : e.message; }
+        AM.closeModal();
+        AM.toast(mailed ? 'Sent to the office. Tick it off by hand when it is pulled.'
+          : `Saved on the line, but the email did not go${why ? ' (' + why + ')' : ''}. Tell Jen.`, mailed ? 'ok' : 'warn');
+        AM.render();
+      };
+      setTimeout(() => { const i = $('#naWhat', el); if (i) i.focus(); }, 60);
+    });
+  }
+
   AM.after['#/pull'] = function () {
     const m = /job=([^&]+)/.exec(location.hash);
     const jobId = m ? decodeURIComponent(m[1]) : null;
@@ -238,8 +342,9 @@
     $$('.pl-go').forEach(b => b.onclick = async () => {
       const l = lineOf(b.dataset.key); const mt = l && matchOf(l);
       if (!l || !mt) return;
-      const got = pulledQty(progress(j).js, l);
-      const left = Math.round((l.qty - got) * 10000) / 10000;
+      const pj = progress(j).js;
+      const got = pulledQty(pj, l) + (pj.mob.get(l.key) || 0);
+      const left = Math.round((targetOf(pj, l) - got) * 10000) / 10000;
       if (!(left > 0)) return;
       if (mt.guess && mt.itemId) await setMatch(l.key, { itemId: mt.itemId });
       await AM.record({ type: 'PULL', jobId, line: l.key, itemId: mt.skip ? null : mt.itemId, qty: left });
@@ -262,13 +367,25 @@
       AM.modal(`
         <h3>${esc(l.name)}</h3>
         <p class="muted small">Which shop item is this? Saved once and used on every job's sheet.</p>
-        <button class="btn" id="mtPick">Pick it off the list</button>
-        ${cur && cur.skip ? '' : '<button class="btn-ghost" id="mtSkip">Not kept in the app (tick it off by hand)</button>'}
+        <button class="btn" id="mtScan">Scan its sticker</button>
+        <button class="btn-ghost" id="mtPick">Pick it off the list</button>
+        ${cur && cur.skip ? '' : '<button class="btn-ghost" id="mtSkip">Not in the app (tick it off by hand)</button>'}
         ${saved ? '<button class="btn-ghost" id="mtClear">Clear the match (back to not matched)</button>' : ''}
         <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button>
       `, el => {
         const sk = $('#mtSkip', el);
-        if (sk) sk.onclick = async () => { AM.closeModal(); await setMatch(l.key, { skip: true }); AM.render(); };
+        if (sk) sk.onclick = () => { AM.closeModal(); askNotInApp(l, jobId); };
+        $('#mtScan', el).onclick = () => {
+          AM.closeModal();
+          AM.openScanner(async code => {
+            const r = AM.findItem(code);
+            if (!r) { AM.beep(false); AM.toast('Nothing here is tagged that.', 'bad'); return; }
+            const u = r.kind === 'unit' ? r.item : null;
+            await setMatch(l.key, u ? { group: u.group || u.name } : { itemId: r.item.id });
+            AM.beep(true); AM.buzz();
+            AM.closeScanner(() => { AM.toast(`${l.name} is now ${matchLabel(matchOf(l))}.`); AM.render(); });
+          }, { title: `Match: ${l.name}`, hint: 'Scan the sticker on the shelf edge or on the machine', onClose: () => AM.render() });
+        };
         const cl = $('#mtClear', el);
         if (cl) cl.onclick = async () => { AM.closeModal(); await clearMatch(l.key); AM.render(); };
         $('#mtPick', el).onclick = () => {
@@ -279,6 +396,36 @@
             AM.render();
           });
         };
+      });
+    });
+
+    $$('.pl-qty').forEach(b => b.onclick = () => {
+      const l = lineOf(b.dataset.key); if (!l) return;
+      const pj = progress(j).js;
+      const cur = targetOf(pj, l), got = pulledQty(pj, l) + (pj.mob.get(l.key) || 0);
+      AM.modal(`
+        <h3>${esc(l.name)}</h3>
+        <p class="muted small">The sheet says ${esc(qty(l.qty))}${l.unit ? ' ' + esc(l.unit) : ''}. How many are going now? Use this when there is not enough on the shelf, or the PM wants only part of it to go now.</p>
+        <label class="fld">How many are going<input id="pqN" type="number" inputmode="decimal" min="0" step="1" value="${esc(cur)}"></label>
+        ${got ? `<p class="muted small">${esc(qty(got))} already pulled or sent.</p>` : ''}
+        <p class="bad small" id="pqWarn"></p>
+        <div class="row"><button class="btn big" id="pqGo">Save</button>
+          ${cur !== l.qty ? '<button class="btn-ghost" id="pqBack">Back to what the sheet says</button>' : ''}
+          <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button></div>
+      `, el => {
+        const save = async n => {
+          await AM.record({ type: 'PULLQTY', jobId, line: l.key, qty: n, sheetQty: l.qty });
+          AM.closeModal();
+          AM.toast(n === l.qty ? 'Back to what the sheet says.' : `${qty(n)} going. The sheet still shows ${qty(l.qty)}.`);
+          AM.render();
+        };
+        $('#pqGo', el).onclick = () => {
+          const n = parseFloat($('#pqN', el).value);
+          if (!isFinite(n) || n < 0) { $('#pqWarn', el).textContent = 'Type a number, 0 or more.'; return; }
+          save(Math.round(n * 100) / 100);
+        };
+        const back = $('#pqBack', el); if (back) back.onclick = () => save(l.qty);
+        setTimeout(() => { const i = $('#pqN', el); if (i) { i.focus(); i.select(); } }, 60);
       });
     });
 
@@ -302,11 +449,12 @@
         if (mt.guess) await setMatch(l.key, { group: mt.group, itemId: mt.itemId });
         await AM.record({ type: 'PULL', jobId, line: l.key, itemId: u.id, qty: 1, scanned: true });
         AM.beep(true); AM.buzz();
-        const now = (progress(j).js.lines.get(l.key) || []).length;
-        if (now >= l.qty) AM.closeScanner(() => AM.render());
+        const pj = progress(j).js;
+        const now = (pj.lines.get(l.key) || []).length + (pj.mob.get(l.key) || 0);
+        if (now >= targetOf(pj, l)) AM.closeScanner(() => AM.render());
       };
       AM.openScanner(onCode, {
-        title: `${l.name}: ${l.qty} needed`,
+        title: `${l.name}: ${targetOf(progress(j).js, l)} needed`,
         hint: 'Scan each machine as it comes off the shelf',
         altLabel: 'Pick it off the list',
         onAlt: () => AM.closeScanner(() => AM.pickList(id => onCode(id))),
