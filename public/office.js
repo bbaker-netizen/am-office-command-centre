@@ -468,7 +468,7 @@
           const vOpts = v => `<option value="">not set</option>` +
             vendorList().map(x => `<option value="${esc(x.id)}" ${v === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
           const inG = S.catalog.stock.filter(s => s.group === g);
-          const todo = inG.filter(s => d.onHand.get(s.id) == null).length;
+          const todo = inG.filter(s => d.onHand.get(s.id) == null && !AM.boxOpensInto(s)).length;
           const lows = inG.filter(s => s.min != null && d.onHand.get(s.id) != null && d.onHand.get(s.id) <= s.min).length;
           return `
           <details class="grp-fold" data-g="${esc(g)}">
@@ -537,7 +537,17 @@
                     value="" placeholder="how many?">
                   <div class="line-id">comes back by eye until this is filled in</div></td>`;
               })()}
-              <td class="n"><input class="cell" data-f="onHand" data-id="${esc(s.id)}" type="number" step="0.25" value="${n == null ? '' : n}" placeholder="count"></td>
+              ${(() => {
+                /* A box that opens into singles has no count of its own (Jen,
+                   2026-12-03): it is counted on the single, so it is said here
+                   and the count box is left off. */
+                const t = AM.boxOpensInto(s);
+                if (!t) return `<td class="n"><input class="cell" data-f="onHand" data-id="${esc(s.id)}" type="number" step="0.25" value="${n == null ? '' : n}" placeholder="count"></td>`;
+                const singles = d.onHand.get(t.id);
+                return `<td class="n small">${singles == null ? '<span class="muted">count ' + esc(t.id) + '</span>'
+                  : esc(qty(Math.floor(singles / s.packSize))) + ' full + ' + esc(qty(Math.round((singles % s.packSize) * 100) / 100)) + ' loose'}
+                  <div class="line-id">counted on ${esc(t.id)}</div></td>`;
+              })()}
               <td><button class="btn-ghost recv" data-id="${esc(s.id)}">Arrived</button></td>
               <td class="n"><input class="cell" data-f="min" data-id="${esc(s.id)}" type="number" step="1" value="${s.min == null ? '' : s.min}"></td>
               <td class="n"><input class="cell" data-f="max" data-id="${esc(s.id)}" type="number" step="1" value="${s.max == null ? '' : s.max}"></td>
@@ -839,6 +849,8 @@
           <span class="fld-note">What one scan takes off the shelf. It prints large on the sticker.</span></label>
         <label class="fld">How many in one<input id="mPack" type="number" min="0" step="1" value="${s.packSize ? esc(s.packSize) : ''}" placeholder="only for a box or case of separate things">
           <span class="fld-note">A box of 100 gloves is 100. Leave empty for a roll, a jug, or a single.</span></label>
+        <label class="fld">Opens into<input id="mInto" value="${esc(s.opensInto || '')}" autocomplete="off" placeholder="tag of the single, like CON-08">
+          <span class="fld-note">Only for a box that is also sold one at a time on its own sticker. The box then comes off the single's count: one box scanned is "how many in one" singles.</span></label>
         <label class="fld">Where it sits<input id="mShelf" value="${esc(s.shelf || '')}" autocomplete="off" placeholder="Bay 3, top shelf"></label>
         <label class="fld">Tag<input id="mTag" value="${esc(s.id)}" autocomplete="off" ${fresh ? '' : 'disabled'}></label>
       </div>
@@ -868,6 +880,15 @@
         if (!name) { warn.textContent = 'It needs a name.'; return; }
         if (!group) { warn.textContent = 'Pick a group, or type the new one.'; return; }
         if (pack != null && !(pack > 0)) { warn.textContent = 'How many in one is a whole number, or leave it empty.'; return; }
+        const into = cleanTag(v('mInto'));
+        if (into) {
+          const t = S.catalog.stock.find(x => x.id === into);
+          if (!t) { warn.textContent = `There is no material tagged ${into}.`; return; }
+          if (into === s.id) { warn.textContent = 'A box cannot open into itself.'; return; }
+          if (t.opensInto) { warn.textContent = `${into} is itself a box. Pick the single.`; return; }
+          if (!(pack > 1)) { warn.textContent = 'Fill in how many in one (18 for a box of 18 rolls) so the app knows how many singles one box is.'; return; }
+          if (S.catalog.stock.some(x => x.opensInto === s.id)) { warn.textContent = `Another box opens into ${s.id}, so it has to stay a single.`; return; }
+        }
         if (tag !== s.id && !/^[A-Z0-9]+(-[A-Z0-9]+)*$/.test(tag)) { warn.textContent = 'A tag is letters and numbers with a hyphen, like GLV-04.'; return; }
         if (tag !== s.id && takenIds().has(tag)) { warn.textContent = tag + ' is already taken, or was used once and removed. Pick another.'; return; }
         const twin = S.catalog.stock.find(x => x.id !== s.id && String(x.name || '').trim().toLowerCase() === name.toLowerCase() && x.group === group);
@@ -875,6 +896,7 @@
         const changes = { name, group, uom: $('#mUnit', el).value, shelf: v('mShelf'), notes: v('mNotes'),
           editedBy: S.me || '', editedAt: AM.nowISO() };
         if (pack != null) changes.packSize = pack; else delete s.packSize;
+        if (into) changes.opensInto = into; else delete s.opensInto;
         if (tag === s.id) {
           Object.assign(s, changes);
         } else {
@@ -2518,6 +2540,9 @@
       if (rec.warn || rec.onHand == null) continue;
       const id = rec.id;
       if (!id) continue;
+      /* A box that opens into singles is counted on the single, never on its own. */
+      const box = S.catalog.stock.find(x => x.id === id);
+      if (box && AM.boxOpensInto(box)) continue;
       const cur = AM.derive().onHand.get(id);
       if (cur === rec.onHand) continue;
       await AM.record({ type: 'COUNT', itemId: id, qty: rec.onHand, via: 'sheet' });
