@@ -18,6 +18,14 @@
       and the last paid price move exactly as they do for "It arrived". Same
       receipt twice is caught.
 
+   2026-12-03 (Jen): it is on the shop side too, under Stock arrived, as
+   "Add from a packing slip or receipt". The guys mostly get a packing slip:
+   quantities, no prices. A slip saves the counts and leaves every price alone.
+   The office, and anybody ticked "Can stock in from a slip" on the people
+   screen, can use it. Before anything saves, the person ticks that what is on
+   the slip is on the shelf and the counts are right, and that tick is kept
+   with the movements.
+
    Nothing here writes to QuickBooks or JobTread. The bill is still entered
    the usual way; this only keeps the shelf count and the price right. */
 
@@ -87,7 +95,10 @@
   function buildSave(rows, head, stock, opts) {
     const taken = opts.taken || new Set(stock.map(s => String(s.id)));
     const nextTag = opts.nextTag;
-    const receipt = { key: receiptKey(head), vendor: head.vendor || '', number: head.number || '', date: head.date || '' };
+    const slip = head.kind === 'slip';
+    const receipt = { key: receiptKey(head), vendor: head.vendor || '', number: head.number || '', date: head.date || '',
+      kind: slip ? 'slip' : 'receipt' };
+    if (opts.confirmedBy) { receipt.confirmedBy = opts.confirmedBy; receipt.confirmedAt = opts.confirmedAt || ''; }
     const newItems = [], events = [], prices = [], learn = [];
     for (const r of rows) {
       if (r.choice === 'skip' || !r.choice) continue;
@@ -102,13 +113,26 @@
         learn.push({ id, text: r.text });
       }
       events.push({ type: 'RECEIVE', itemId: id, qty: r.qty, unitCost: r.price != null ? r.price : undefined,
-        receipt, note: 'from a receipt photo: ' + r.text });
+        receipt, note: (slip ? 'from a packing slip: ' : 'from a receipt photo: ') + r.text });
       if (r.price != null) prices.push({ id, price: r.price });
     }
     return { newItems, events, prices, learn, receipt };
   }
 
-  AM.receipt = { normText, learnedMatch, prepareRows, problems, buildSave, receiptKey, alreadySaved };
+  /* Who may use it. Before anybody has a PIN the app is open, as it always was. */
+  function canStockIn(state) {
+    const st = state || S;
+    const users = (st.catalog && st.catalog.users) || [];
+    if (!users.some(u => u && u.pin && u.pin.hash) && !users.some(u => u && u.hasPin)) return true;
+    if (st.isOffice) return true;
+    const me = users.find(u => u && (u.name === st.me || (st.meId && u.id === st.meId)));
+    return !!(me && me.stockIn === true && me.active !== false);
+  }
+
+  const CONFIRM_WORDS = 'I confirm the items on this slip are on the shelf and the counts are correct.';
+
+  AM.receipt = { normText, learnedMatch, prepareRows, problems, buildSave, receiptKey, alreadySaved, canStockIn, CONFIRM_WORDS };
+  AM.canStockIn = () => canStockIn(S);
 
   /* --------------------------------------------------------- the photo */
 
@@ -134,6 +158,14 @@
   /* ---------------------------------------------------------- the screen */
 
   let rc = null;          // { head, rows, unclear, savedIds }
+  /* The same screen, reached from two doors. The shop's is under Stock
+     arrived (#/slip), the office's under Materials (#/receipt). */
+  const onShop = () => S.route === '#/slip';
+  const backHref = () => onShop() ? '#/in' : '#/shelf';
+  const backWord = () => onShop() ? 'Back to Stock arrived' : 'Back to materials';
+  /* A slip with no prices read: the price column is left off. A price typed
+     in by hand still counts. */
+  const showPrices = () => !!rc && (rc.head.kind !== 'slip' || rc.rows.some(r => r.price != null));
 
   const stock = () => S.catalog.stock || [];
   const groups = () => [...new Set(stock().map(s => s.group).filter(Boolean))].sort();
@@ -176,19 +208,26 @@
         </div>` : ''}</td>
       <td class="n">${r.choice === 'skip' ? '' : `<input class="cell rcQty" data-i="${r.i}" type="number" inputmode="decimal" step="0.25" value="${r.qty == null ? '' : r.qty}">
         ${unit ? `<div class="muted small">${esc(unit)}</div>` : ''}`}</td>
-      <td class="n">${r.choice === 'skip' ? '' : `<input class="cell rcPrice" data-i="${r.i}" type="number" inputmode="decimal" step="0.01" value="${r.price == null ? '' : r.price}">
-        <div class="muted small">each, before GST</div>`}</td>
+      ${showPrices() ? `<td class="n">${r.choice === 'skip' ? '' : `<input class="cell rcPrice" data-i="${r.i}" type="number" inputmode="decimal" step="0.01" value="${r.price == null ? '' : r.price}">
+        <div class="muted small">each, before GST</div>`}</td>` : ''}
     </tr>`;
   }
 
-  AM.screens['#/receipt'] = function () {
+  function screen() {
+    if (!canStockIn(S)) {
+      return `<div class="wrap"><div class="panel">
+        <a class="back-link" href="${backHref()}">${backWord()}</a>
+        <h2>Add from a packing slip or receipt</h2>
+        <p>This is not switched on for you yet. Ask Jen to tick <b>Can stock in from a slip</b> next to your name. Until then, use <b>Scan the shelf card</b> on Stock arrived.</p>
+      </div></div>`;
+    }
     return `
     <div class="wrap wide">
       <div class="panel">
-        <a class="back-link" href="#/shelf">Back to materials</a>
-        <h2>Stock in from a receipt</h2>
-        <p class="muted">Take a photo of the receipt. The app reads the lines and matches them to the materials. You check it, sort out anything it could not match, then save. Nothing is added until you press Save.</p>
-        ${AM.why('This adds to the shelf, the same as It arrived, and keeps the price you paid on each material. It does not enter the bill: that still goes into QuickBooks the usual way. Count what is in the box, not what the receipt says, and change the number if they shorted you.', 'What this does and does not do')}
+        <a class="back-link" href="${backHref()}">${backWord()}</a>
+        <h2>Add from a packing slip or receipt</h2>
+        <p class="muted">Take a photo of the packing slip or receipt. The app reads the lines and matches them to the materials. You check it, sort out anything it could not match, count it onto the shelf, then save. Nothing is added until you press Save.</p>
+        ${AM.why('This adds to the shelf, the same as scanning each shelf card. A packing slip has no prices, and that is fine: it only moves the counts. A receipt with prices also keeps the price paid on each material. It does not enter the bill: that still goes into QuickBooks the usual way. Count what is in the box, not what the slip says, and change the number if they shorted you.', 'What this does and does not do')}
         <div class="row list-acts">
           <label class="btn big rc-cam">Take or pick a photo
             <input id="rcFile" type="file" accept="image/*" capture="environment" hidden></label>
@@ -198,7 +237,9 @@
       </div>
       <div id="rcOut"></div>
     </div>`;
-  };
+  }
+  AM.screens['#/receipt'] = screen;
+  AM.screens['#/slip'] = screen;
 
   function drawOut() {
     const out = $('#rcOut');
@@ -207,10 +248,10 @@
     if (rc.savedIds) {
       const fresh = rc.newIds || [];
       out.innerHTML = `<div class="panel"><h2>On the shelf</h2>
-        <p>${rc.savedIds.length} line${rc.savedIds.length === 1 ? '' : 's'} added from ${esc(rc.head.vendor || 'the receipt')}${rc.head.number ? ' #' + esc(rc.head.number) : ''}.</p>
+        <p>${rc.savedIds.length} line${rc.savedIds.length === 1 ? '' : 's'} added from ${esc(rc.head.vendor || (rc.head.kind === 'slip' ? 'the packing slip' : 'the receipt'))}${rc.head.number ? ' #' + esc(rc.head.number) : ''}.</p>
         ${fresh.length ? `<p>${fresh.length} new material${fresh.length === 1 ? '' : 's'} added: ${fresh.map(esc).join(', ')}.</p>
-          <div class="row"><a class="btn" href="#/labels?ids=${encodeURIComponent(fresh.join(','))}&kind=shelf&from=shelf">Print stickers for the new ones</a></div>` : ''}
-        <div class="row"><a class="btn-ghost" href="#/shelf">Back to materials</a></div></div>`;
+          <div class="row">${onShop() ? '<span class="muted small">Ask the office to print shelf stickers for the new ones.</span>' : `<a class="btn" href="#/labels?ids=${encodeURIComponent(fresh.join(','))}&kind=shelf&from=shelf">Print stickers for the new ones</a>`}</div>` : ''}
+        <div class="row"><a class="btn-ghost" href="${backHref()}">${backWord()}</a></div></div>`;
       return;
     }
     const h = rc.head, rows = rc.rows;
@@ -223,15 +264,20 @@
     out.innerHTML = `
       <div class="panel">
         <div class="grid2">
+          <label class="fld">This is a
+            <select id="rcKind"><option value="slip" ${h.kind === 'slip' ? 'selected' : ''}>Packing slip (no prices)</option>
+            <option value="receipt" ${h.kind !== 'slip' ? 'selected' : ''}>Receipt or invoice (with prices)</option></select></label>
           <label class="fld">Supplier<input id="rcVendor" value="${esc(h.vendor)}"></label>
-          <label class="fld">Receipt number<input id="rcNo" value="${esc(h.number)}"></label>
+          <label class="fld">${h.kind === 'slip' ? 'Slip or order number' : 'Receipt number'}<input id="rcNo" value="${esc(h.number)}"></label>
           <label class="fld">Date<input id="rcDate" type="date" value="${esc(h.date)}"></label>
         </div>
-        <p class="muted small">Receipt total ${h.total != null ? money(h.total) : 'not read'}${h.gst != null ? ', GST ' + money(h.gst) : ''}. The lines below come to ${money(sum)} before GST.</p>
+        ${h.kind === 'slip' && !showPrices()
+          ? '<p class="muted small">Packing slip: counts only. Prices stay as they are on each material.</p>'
+          : `<p class="muted small">Receipt total ${h.total != null ? money(h.total) : 'not read'}${h.gst != null ? ', GST ' + money(h.gst) : ''}. The lines below come to ${money(sum)} before GST.</p>`}
         ${rc.unclear && rc.unclear.length ? `<div class="panel note"><b>Could not read:</b> ${rc.unclear.map(esc).join('; ')}</div>` : ''}
         ${dup ? `<div class="panel note bad"><b>This receipt looks like it was saved already</b>, on ${esc(AM.dayISO(dup.at))}. Saving again would count the stock twice.</div>` : ''}
         <p class="${open.length ? 'bad-text' : 'good-text'}">${open.length ? `${open.length} line${open.length === 1 ? '' : 's'} to sort out by hand. They are at the top.` : 'Every line is sorted. Check the numbers, then save.'}</p>
-        <table class="tbl rc-tbl"><thead><tr><th>On the receipt</th><th>Goes to</th><th class="n">How many</th><th class="n">Price</th></tr></thead>
+        <table class="tbl rc-tbl"><thead><tr><th>On the ${h.kind === 'slip' ? 'slip' : 'receipt'}</th><th>Goes to</th><th class="n">How many</th>${showPrices() ? '<th class="n">Price</th>' : ''}</tr></thead>
           <tbody>${ordered.map(rowHtml).join('')}</tbody></table>
         ${probs.length ? `<ul class="small bad">${probs.slice(0, 6).map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
         <div class="row"><button class="btn big" id="rcSave" ${probs.length ? 'disabled' : ''}>${dup ? 'Save anyway' : 'Save to the shelf'}</button>
@@ -250,16 +296,38 @@
     $$('.rcNewGroup').forEach(sel => sel.onchange = () => { rowAt(sel).newGroup = sel.value; drawOut(); });
     $$('.rcNewUom').forEach(sel => sel.onchange = () => { rowAt(sel).newUom = sel.value; drawOut(); });
     const keep = (id, k) => { const el = $('#' + id); if (el) el.onchange = () => { rc.head[k] = el.value.trim(); drawOut(); }; };
-    keep('rcVendor', 'vendor'); keep('rcNo', 'number'); keep('rcDate', 'date');
+    keep('rcVendor', 'vendor'); keep('rcNo', 'number'); keep('rcDate', 'date'); keep('rcKind', 'kind');
     const cancel = $('#rcCancel'); if (cancel) cancel.onclick = () => { rc = null; AM.render(); };
-    const save = $('#rcSave'); if (save) save.onclick = () => doSave(save);
+    const save = $('#rcSave'); if (save) save.onclick = () => confirmThenSave(save);
   }
 
-  async function doSave(btn) {
+  /* Jen, 2026-12-03: before the count changes, the person says they have
+     checked the slip against the shelf. Save stays off until the box is
+     ticked, and their name and the time go on every line it adds. */
+  function confirmThenSave(btn) {
     if (problems(rc.rows).length) return;
+    const lines = rc.rows.filter(r => r.choice && r.choice !== 'skip');
+    AM.modal(`
+      <h3>Before it goes on the shelf</h3>
+      <p class="muted small">${lines.length} line${lines.length === 1 ? '' : 's'} will be added. Check each one on the shelf against the ${rc.head.kind === 'slip' ? 'slip' : 'receipt'} first.</p>
+      <ul class="small">${lines.slice(0, 12).map(r => { const it = itemOf(r.choice);
+        return `<li>${esc(qty(r.qty))} &times; ${esc(it ? it.name : r.choice === 'new' ? r.newName + ' (new)' : r.text)}</li>`; }).join('')}
+        ${lines.length > 12 ? `<li>and ${lines.length - 12} more</li>` : ''}</ul>
+      <label class="rc-confirm"><input type="checkbox" id="rcOk"> ${esc(CONFIRM_WORDS)}</label>
+      <div class="row"><button class="btn big" id="rcYes" disabled>Save to the shelf</button>
+        <button class="btn-ghost" onclick="AM.closeModal()">Go back and check</button></div>
+    `, el => {
+      const tick = $('#rcOk', el), yes = $('#rcYes', el);
+      tick.onchange = () => { yes.disabled = !tick.checked; };
+      yes.onclick = () => { if (!tick.checked) return; AM.closeModal(); doSave(btn, { confirmedBy: S.me || '', confirmedAt: AM.nowISO() }); };
+    });
+  }
+
+  async function doSave(btn, confirmed) {
+    if (problems(rc.rows).length || !confirmed) return;
     btn.disabled = true; btn.textContent = 'Saving…';
     try {
-      const plan = buildSave(rc.rows, rc.head, stock(), { nextTag: AM.nextTag });
+      const plan = buildSave(rc.rows, rc.head, stock(), { nextTag: AM.nextTag, ...confirmed });
       const now = AM.nowISO();
       if (plan.newItems.length) S.catalog.stock.push(...plan.newItems.map(x => ({ ...x, addedBy: S.me || '', addedAt: now })));
       for (const p of plan.prices) { const it = itemOf(p.id); if (it) it.price = p.price; }
@@ -288,20 +356,20 @@
     }
   }
 
-  AM.after['#/receipt'] = function () {
+  function after() {
     const say = (t, cls) => { const el = $('#rcSay'); if (el) { el.className = 'small ' + (cls || ''); el.textContent = t; } };
     const file = $('#rcFile');
     if (file) file.onchange = async () => {
       const f = file.files && file.files[0];
       if (!f) return;
-      say('Reading the receipt. This takes about twenty seconds…');
+      say('Reading it. This takes about twenty seconds…');
       try {
         const image = await shrink(f);
         const r = await fetch('/api/receipt', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ image }) });
         const b = await r.json().catch(() => ({}));
         if (!r.ok || !b.read) { say(b.message || 'Could not read that receipt. Try again.', 'bad-text'); return; }
         const read = b.read;
-        rc = { head: { vendor: read.vendor || '', number: read.number || '', date: read.date || AM.dayISO(), total: read.total, gst: read.gst },
+        rc = { head: { kind: read.kind === 'slip' ? 'slip' : 'receipt', vendor: read.vendor || '', number: read.number || '', date: read.date || AM.dayISO(), total: read.total, gst: read.gst },
           rows: prepareRows(read, stock()), unclear: read.unclear || [] };
         AM.render();
       } catch (e) {
@@ -310,5 +378,7 @@
     };
     const clear = $('#rcClear'); if (clear) clear.onclick = () => { rc = null; AM.render(); };
     drawOut();
-  };
+  }
+  AM.after['#/receipt'] = after;
+  AM.after['#/slip'] = after;
 })();

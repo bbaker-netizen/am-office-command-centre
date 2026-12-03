@@ -962,3 +962,20 @@ button, .btn, .btn-ghost, .btn-alt, [role="button"] { -webkit-tap-highlight-colo
 .rc-how.muted { color: var(--muted); }
 .rc-new { display: grid; gap: 6px; margin-top: 6px; }
 .rc-cam { cursor: pointer; }
+.rc-confirm { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0; padding: 10px 12px; background: #eef7fa; border-radius: 8px; font-weight: 600; line-height: 1.35; }
+.rc-confirm input { width: 22px; height: 22px; flex: none; margin-top: 1px; }
+.in-slip { margin-top: 14px; padding-top: 12px; border-top: 1px solid #e3e3e3; }
+.in-slip .btn { display: block; text-align: center; }
+
+/* Stock in from a slip, on a phone (2026-12-03). The four columns were built
+   for the office desk; on a phone each line stacks into a card so the pick
+   list and the count are full width and nothing runs off the side. */
+@media (max-width: 700px) {
+  .rc-tbl, .rc-tbl tbody, .rc-tbl tr, .rc-tbl td { display: block; width: 100%; box-sizing: border-box; }
+  .rc-tbl thead { display: none; }
+  .rc-tbl tr.rc-row { padding: 10px 0; border-bottom: 1px solid #e3e3e3; }
+  .rc-tbl td { padding: 4px 0; text-align: left; }
+  .rc-tbl td.n { display: inline-block; width: 48%; vertical-align: top; }
+  .rc-tbl select, .rc-tbl .rc-new input, .rc-tbl .rc-new select { width: 100%; max-width: 100%; font-size: 16px; padding: 8px; }
+  .rc-tbl input.cell { width: 100%; font-size: 16px; padding: 8px; }
+}

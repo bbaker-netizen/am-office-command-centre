@@ -115,7 +115,7 @@ export function buildAuthIndex(catalog) {
     if (!u || !u.id) continue;
     const hasPin = !!(u.pin && u.pin.hash);
     if (hasPin) anyPins = true;
-    users[u.id] = { active: u.active !== false, pv: u.pinSetAt || "", hasPin, name: u.name || "" };
+    users[u.id] = { active: u.active !== false, pv: u.pinSetAt || "", hasPin, name: u.name || "", stockIn: u.stockIn === true };
   }
   return { users, anyPins, builtAt: new Date().toISOString() };
 }
@@ -173,6 +173,24 @@ export function requireOffice(req) {
   if (req.amUser.viaAccount && req.amUser.office === true) return null;   /* a command centre admin */
   if (isOffice(req.amUser)) return null;
   return refuse("office", "Only the office can do that. Ask Jen.", 403);
+}
+
+/* WHO MAY STOCK IN FROM A PACKING SLIP OR RECEIPT (Jen, 2026-12-03)
+   There is no one shop person: Jake, Max, Zach, Carlos, Ryan and Pat all put
+   deliveries away. The office ticks "Can stock in from a slip" on each of them
+   on the people screen. The office itself always can. It is a tick in the
+   app's own people list rather than a Netlify setting, so Jen can change it
+   herself, and a crew phone cannot tick it for itself (mergeSecrets). */
+export function canStockIn(user) {
+  if (!user) return true;                  /* gate is open: nobody has a PIN yet */
+  if (user.office === true) return true;
+  if (isOffice(user)) return true;
+  return user.stockIn === true;
+}
+
+export function requireStockIn(req) {
+  if (canStockIn(req.amUser)) return null;
+  return refuse("stockin", "Stocking in from a slip is not switched on for you yet. Ask Jen.", 403);
 }
 
 export async function readAuthIndex(s) {
@@ -261,7 +279,7 @@ export async function authGate(req, s = authStore(), opts = {}) {
     return refuse("auth", "Your PIN was changed in the office. Sign in with the new one.");
   }
 
-  req.amUser = { id: claim.u, name: who.name };
+  req.amUser = { id: claim.u, name: who.name, stockIn: who.stockIn === true };
   req.amUser.office = isOffice(req.amUser);
   req.amUser.role = roleOf(req.amUser);
   return null;
@@ -316,8 +334,15 @@ export function mergeSecrets(incoming, existing, opts = {}) {
       /* A crew phone can add a name, nothing more. It cannot issue or change a
          PIN, switch anybody on or off, or rename them, because any of those
          would let one person sign in as another. */
-      if (old) return { ...keepOld({ ...rest, active: old.active, name: old.name, role: old.role }, old) };
-      return { ...rest, active: true };
+      /* Nor give themselves, or anybody, stock in from a slip. */
+      if (old) {
+        const kept = keepOld({ ...rest, active: old.active, name: old.name, role: old.role }, old);
+        if (old.stockIn === true) kept.stockIn = true; else delete kept.stockIn;
+        return kept;
+      }
+      const fresh = { ...rest, active: true };
+      delete fresh.stockIn;
+      return fresh;
     }
     if (pin && pin.hash) return { ...rest, pin };       // freshly issued by the office, take it
     if (old && old.pin) return { ...rest, pin: old.pin, pinSetAt: rest.pinSetAt || old.pinSetAt, pinSetBy: rest.pinSetBy || old.pinSetBy };
