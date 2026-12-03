@@ -455,7 +455,7 @@
           <button class="btn-ghost" id="shAll">Open every group</button>
           <button class="btn" id="shDl">Download this list</button>
           <a class="btn-ghost" href="#/sheet">Bring a filled-in sheet back in</a>
-          <a class="btn" href="#/receipt">Stock in from a receipt photo</a>
+          <a class="btn" href="#/receipt">Stock in from a packing slip or receipt</a>
           <a class="btn-ghost" href="#/add">Add a material</a>
           <a class="btn-ghost" href="#/labels?kind=shelf&from=shelf">Print the material stickers</a>
         </div>
@@ -3308,14 +3308,16 @@
             return `<div class="user-row${off ? ' off' : ''}">
               <div class="ur-main"><strong>${esc(u.name)}</strong>
                 <span class="ur-tag ${pin ? 'ok' : 'no'}">${pin ? 'PIN set' : 'No PIN'}</span>
+                ${u.stockIn === true ? '<span class="ur-tag ok" title="Can add a delivery from a packing slip or receipt on Stock arrived">Stock in from slip</span>' : ''}
                 <span class="muted small">${pin && when ? 'issued ' + when : pin ? '' : 'cannot sign in yet'}${used ? '' : ' · never used the app'}</span></div>
               <select class="uact" data-n="${esc(u.name)}" aria-label="Actions for ${esc(u.name)}">
                 <option value="">Actions</option>
                 <option value="pin">${pin ? 'Reset the PIN' : 'Issue a PIN'}</option>
                 <option value="tog">${off ? 'Turn access back on' : 'Take access away'}</option>
+                <option value="sin">${u.stockIn === true ? 'Stop stock in from a slip' : 'Can stock in from a slip'}</option>
                 ${used ? '' : '<option value="del">Remove from the list</option>'}
               </select>
-              <span hidden><button class="upin" data-n="${esc(u.name)}"></button><button class="utog" data-n="${esc(u.name)}"></button>${used ? '' : `<button class="udel" data-n="${esc(u.name)}"></button>`}</span>
+              <span hidden><button class="upin" data-n="${esc(u.name)}"></button><button class="utog" data-n="${esc(u.name)}"></button><button class="usin" data-n="${esc(u.name)}"></button>${used ? '' : `<button class="udel" data-n="${esc(u.name)}"></button>`}</span>
             </div>`;
           };
           return `<div class="user-list">${here.map(row).join('') || '<p class="muted">Nobody on the list yet.</p>'}</div>
@@ -3475,6 +3477,16 @@
         return;
       }
       btn.click();
+    });
+    /* Jen, 2026-12-03: Jake, Max, Zach, Carlos, Ryan and Pat stock in from a
+       packing slip. The office always can; everybody else is ticked here. */
+    $$('.usin').forEach(b => b.onclick = async () => {
+      const u = S.catalog.users.find(x => x.name === b.dataset.n);
+      if (!u) return;
+      if (u.stockIn === true) delete u.stockIn; else u.stockIn = true;
+      await AM.saveCatalog();
+      AM.toast(u.stockIn ? `${u.name} can now stock in from a packing slip.` : `${u.name} can no longer stock in from a slip.`);
+      AM.render();
     });
     $$('.utog').forEach(b => b.onclick = async () => {
       const u = S.catalog.users.find(x => x.name === b.dataset.n);

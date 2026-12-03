@@ -1723,6 +1723,10 @@
         <p class="muted">Scan the card on the shelf edge, or pick it off the list. This adds to what is already there.</p>
         <button class="btn big" id="inScan" data-tour="arrivedscan">Scan the shelf card</button>
         <button class="btn-ghost" id="inList">Or pick it off the list</button>
+        ${AM.canStockIn && AM.canStockIn() ? `<div class="in-slip">
+          <a class="btn big" href="#/slip" data-tour="arrivedslip">Add from a packing slip or receipt</a>
+          <p class="muted small">A whole delivery at once. Take a photo of the slip, check each line, count it onto the shelf, then confirm and save.</p>
+        </div>` : ''}
       </div>
 
       <div class="panel">
