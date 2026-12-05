@@ -2744,7 +2744,8 @@ VIEWS.brief = {
       ((d.held || []).length ? '<div class="md-held"><b>Logged today, joins at the next check-in:</b> ' + d.held.map(x => E(x.text)).join("; ") + '</div>' : '') +
       ((d.doneToday || []).length ? '<details style="margin-top:10px"><summary class="sm">Done today (' + d.doneToday.length + ')</summary><ul class="plain">' + d.doneToday.map(x => '<li>' + E(x.text) + (x.doneWhy ? ' <span class="sm">' + E(x.doneWhy) + '</span>' : '') + ' <button class="linkish" data-as-untick="' + E(x.id) + '">Undo</button></li>').join("") + '</ul></details>' : '') +
       '<div class="md-bar" data-tour="as-checkins"><span>Check in now:</span><button class="md-pill" data-as-checkin="morning">Morning</button><button class="md-pill" data-as-checkin="noon">Noon</button><button class="md-pill" data-as-checkin="end">End of day</button>' +
-      '<label><input type="checkbox" data-as-emailme' + (d.settings.emailCheckins === false ? "" : " checked") + '> Email me each check-in</label></div></div>';
+      '<label><input type="checkbox" data-as-emailme' + (d.settings.emailCheckins === false ? "" : " checked") + '> Email me each check-in</label>' +
+      '<label><input type="checkbox" data-as-autodrafts' + (d.settings.autoDrafts === false ? "" : " checked") + '> Save reply drafts in my Gmail</label></div></div>';
     /* An estimator's (and sales') bids, leads and quotes come straight after the hit list. */
     if(d.role === "estimator" || d.role === "sales" || d.role === "ops") main += asEstimator();
     main += mdNotes();
@@ -3191,6 +3192,7 @@ document.addEventListener("submit", ev => { if(!ev.target.matches || !ev.target.
 document.addEventListener("change", ev => { const t = ev.target;
   if(t.matches && t.matches("[data-as-photo]")) { asPhoto(t.files && t.files[0]); t.value = ""; }
   if(t.matches && t.matches("[data-as-emailme]")) asDo({ action:"settings", emailCheckins: t.checked }, t.checked ? "Check-ins will be emailed to you." : "Check-ins stay in the app only.");
+  if(t.matches && t.matches("[data-as-autodrafts]")) asDo({ action:"settings", autoDrafts: t.checked }, t.checked ? "Reply drafts will be saved in your Gmail." : "No more reply drafts in your Gmail. The sort and your list carry on.");
 });
 document.addEventListener("click", ev => {
   const p = ev.target.closest && ev.target.closest("[data-ac-pmlive]"); if(!p) return;

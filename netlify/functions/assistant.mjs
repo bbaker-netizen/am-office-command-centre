@@ -24,7 +24,7 @@
      chaseClose { id }
      checkin { slot }    a check-in now (morning, noon or end)
      seenBank            "I have looked at the bank"
-     settings { emailCheckins }
+     settings { emailCheckins?, autoDrafts? }
 
    Whose: always the signed-in person's own. Nobody can read another person's
    assistant, and View as shows the list but not their mail.
@@ -292,6 +292,19 @@ async function robotsDraft(s, to, subject, body, replyTo) {
   return makeRobotsDraft({ to, subject, body, replyTo });
 }
 
+/* Reply drafts saved into the person's own Gmail on the half-hour sort.
+   On for everyone unless they turn it off on My day. People listed in
+   NO_AUTO_DRAFTS (Netlify, comma separated emails) start with it off:
+   Jen asked on 2026-12-05, because her JobTread replies never reach her
+   Gmail thread, so the sort drafted replies to mail she had already answered.
+   Their own switch on My day still wins once they touch it. */
+export function draftsOn(u, settings) {
+  const st = settings || {};
+  if (st.autoDrafts === true || st.autoDrafts === false) return st.autoDrafts;
+  const off = (process.env.NO_AUTO_DRAFTS ?? "jen@amabatement.com").split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
+  return !off.includes(String((u && u.email) || "").toLowerCase());
+}
+
 /* ----------------------------------------------------- one person's check-in
    Used by the scheduled check-ins (assistant-run-background.mjs) and by the
    "Check in now" button. */
@@ -300,7 +313,8 @@ export async function runFor(s, u, slot, { heavy = true } = {}) {
   /* Mail is sorted at every check-in and, between them, every half hour
      (slot "sort": the mail only, no check-in and no email to the person). */
   if (heavy) {
-    try { const t = await triage(s, u, { max: 25, autoDraft: 8 }); if (t.count) notes.push(`Sorted ${t.count} new email${t.count === 1 ? "" : "s"}${t.listed && t.listed.length ? ", " + t.listed.length + " put on your list" : ""}.`); } catch (e) { notes.push(e.message); }
+    const auto = draftsOn(u, (await readDoc(s, u.id)).settings) ? 8 : 0;
+    try { const t = await triage(s, u, { max: 25, autoDraft: auto }); if (t.count) notes.push(`Sorted ${t.count} new email${t.count === 1 ? "" : "s"}${t.listed && t.listed.length ? ", " + t.listed.length + " put on your list" : ""}.`); } catch (e) { notes.push(e.message); }
   }
   if (slot === "sort") return { slot, at: now.toISOString(), notes };
   if (slot === "morning") { try { notes.push(...await runChases(s, u, L.date)); } catch (e) { notes.push("The chases did not run: " + e.message); } }
@@ -378,7 +392,7 @@ export default async (req) => {
          It stays look only either way. */
       const hideMail = !!u.viewAs && !u.viewAs.mail;
       return json({
-        role: u.assistant, roleInfo: roleInfo(u.assistant), live, name: u.name, today, settings: d.settings,
+        role: u.assistant, roleInfo: roleInfo(u.assistant), live, name: u.name, today, settings: { ...d.settings, autoDrafts: draftsOn(u, d.settings) },
         open: rank(d.items, today), held: d.items.filter(x => x.held && !x.done), doneToday: d.items.filter(x => x.done && String(x.doneAt || "").slice(0, 10) === today),
         doneRecent: d.items.filter(x => x.done && x.doneWhy).slice(0, 10),
         checkins: d.checkins.slice(0, 6),
@@ -556,7 +570,7 @@ export default async (req) => {
     if (A === "chaseClose") { await change(s, u.id, d => { const c = (d.chases || []).find(x => x.id === b.id); if (c) c.closed = nowIso; }); return json({ ok: true }); }
     if (A === "checkin") { const slot = ["morning", "noon", "end"].includes(b.slot) ? b.slot : "noon"; return json({ ok: true, checkin: await runFor(s, u, slot, { heavy: false }) }); }
     if (A === "seenBank") { await change(s, u.id, d => { d.lastBankLook = nowIso; }); return json({ ok: true }); }
-    if (A === "settings") { await change(s, u.id, d => { d.settings = { ...d.settings, emailCheckins: b.emailCheckins !== false }; }); return json({ ok: true }); }
+    if (A === "settings") { await change(s, u.id, d => { const n = { ...d.settings }; if ("emailCheckins" in b) n.emailCheckins = b.emailCheckins !== false; if ("autoDrafts" in b) n.autoDrafts = b.autoDrafts !== false; d.settings = n; }); return json({ ok: true }); }
     return json({ error: "bad", message: "Unknown request." }, 400);
   } catch (e) {
     return json({ error: e.code === "NO_KEY" ? "no_key" : "upstream", message: e.message }, e.code === "NO_KEY" ? 409 : 502);
