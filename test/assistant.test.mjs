@@ -236,6 +236,25 @@ await call("c1", { action: "handled", id: "m1" });
 r = await call("c1"); assert.ok(!r.body.open.find(x => x.mailId === "m1")); assert.ok(r.body.doneToday.find(x => x.mailId === "m1" && /inbox/.test(x.doneWhy)));
 ok("the half-hour sort reads the mail without a check-in or an email; marking an email done in the inbox ticks its line on the list");
 
+/* Reply drafts in Gmail: on unless the person turns them off; Jen starts off (2026-12-05). */
+{
+  const { draftsOn } = await import("../netlify/functions/assistant.mjs");
+  const keep = process.env.NO_AUTO_DRAFTS; delete process.env.NO_AUTO_DRAFTS;
+  assert.equal(draftsOn({ email: "owner@example.test" }, {}), true);
+  assert.equal(draftsOn({ email: "Jen@amabatement.com" }, {}), false);
+  assert.equal(draftsOn({ email: "jen@amabatement.com" }, { autoDrafts: true }), true);
+  assert.equal(draftsOn({ email: "owner@example.test" }, { autoDrafts: false }), false);
+  process.env.NO_AUTO_DRAFTS = "";
+  assert.equal(draftsOn({ email: "jen@amabatement.com" }, {}), true);
+  if (keep === undefined) delete process.env.NO_AUTO_DRAFTS; else process.env.NO_AUTO_DRAFTS = keep;
+  await call("c1", { action: "settings", autoDrafts: false });
+  r = await call("c1"); assert.equal(r.body.settings.autoDrafts, false); assert.notEqual(r.body.settings.emailCheckins, false);
+  await call("c1", { action: "settings", emailCheckins: false });
+  r = await call("c1"); assert.equal(r.body.settings.autoDrafts, false); assert.equal(r.body.settings.emailCheckins, false);
+  await call("c1", { action: "settings", autoDrafts: true, emailCheckins: true });
+  ok("reply drafts in Gmail: a switch on My day, off for Jen until she turns it on; changing one switch leaves the other alone");
+}
+
 /* Connecting inboxes: the Google account chooser for a second inbox, and a personal Gmail for the owners only. */
 process.env.GOOGLE_CLIENT_ID = "cid"; process.env.GOOGLE_CLIENT_SECRET = "sec"; process.env.GOOGLE_REDIRECT_URI = "https://site/api/mail?action=callback";
 const start = async (who, q) => (await (await inboxHandler(new Request("https://site/api/inbox?action=start" + q, { headers: { authorization: "Bearer " + await tok(who) } }))).json()).url;
