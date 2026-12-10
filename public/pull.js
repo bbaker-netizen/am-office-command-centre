@@ -50,10 +50,12 @@
         m.set(e.line, e); qtySet.set(e.jobId, m);
         continue;
       }
+      /* Jen, 10 Dec: a part load stays on Coming up, so what went through
+         Mobilize keeps counting after a send instead of starting fresh. Pull
+         list sends are counted on their own lines (see sentQty). */
       if (e.type === 'ISSUE' && e.jobId && e.via !== 'pull list') {
         const l = issued.get(e.jobId) || []; l.push(e); issued.set(e.jobId, l);
       }
-      if (e.type === 'SEND') issued.delete(e.jobId);
       if (e.type === 'PULL') pulls.set(e.id, { ...e, live: true });
       else if (e.type === 'UNPULL' && pulls.has(e.pullId)) pulls.get(e.pullId).live = false;
       else if (e.type === 'SEND') {
@@ -184,23 +186,112 @@
     const lines = (j.mobSheet && j.mobSheet.lines) || [];
     const base = st.byJob.get(j.id) || { lines: new Map(), sent: [] };
     const js = { ...base, qtySet: st.qtySet.get(j.id) || new Map() };
-    const want = lines.map(l => ({ key: l.key, l, want: targetOf(js, l), got: pulledQty(js, l) }));
-    js.mob = js.sent.length && !base.lines.size ? new Map() : mobilized(want.map(x => ({ ...x.l, want: x.want, got: x.got })), st.issued.get(j.id));
+    const want = lines.map(l => ({ key: l.key, l, want: targetOf(js, l), got: pulledQty(js, l) + sentQty(js, l) }));
+    js.mob = mobilized(want.map(x => ({ ...x.l, want: x.want, got: x.got })), st.issued.get(j.id));
     let done = 0;
     for (const x of want) if (x.got + (js.mob.get(x.key) || 0) >= x.want - 0.0001) done++;
-    const sent = js.sent.length > 0 && js.lines.size === 0;
-    return { total: lines.length, done, waiting: lines.length - done, sent, js };
+    const waiting = lines.length - done;
+    /* Sent means the whole list went: nothing held back at the shelf and no
+       line still short. A part load is partSent and stays on Coming up. */
+    const sent = js.sent.length > 0 && js.lines.size === 0 && waiting === 0;
+    const partSent = js.sent.length > 0 && waiting > 0;
+    return { total: lines.length, done, waiting, sent, partSent, js };
   }
   AM.pullProgress = progress;
 
   const pulledQty = (js, l) => (js.lines.get(l.key) || []).reduce((n, p) => n + (p.qty || 0), 0);
+  /* What already went to the job on this line through Send to job. A line
+     with nothing on the shelf (no item) counts as sent once ticked and sent. */
+  const sentQty = (js, l) => (js.sent || []).filter(p => p.line === l.key).reduce((n, p) => n + (p.qty || 0), 0);
 
   /* Jobs with a pull list not yet sent. Used for the red on Coming up. */
   AM.jobsWaitingToPull = function () {
     const st = pullState();
-    return (S.catalog.jobs || []).filter(j => !j.closed && j.mobSheet && (j.mobSheet.lines || []).length)
+    /* A job the office took off Coming up (cancelled, delayed, went out by
+       hand) does not turn the tile red until its Shop / DOP date changes. */
+    const off = j => !!(j.comingUpOff && j.comingUpOff.mobDate === (j.mobDate || null));
+    return (S.catalog.jobs || []).filter(j => !j.closed && !off(j) && j.mobSheet && (j.mobSheet.lines || []).length)
       .map(j => ({ j, p: progress(j, st) }))
       .filter(x => !x.p.sent && x.p.waiting > 0 && !['done', 'closed', 'lost'].includes(((x.j.jt || {}).stage)));
+  };
+
+  /* ------------------------------------------------------ short on the shelf */
+
+  /* Jen, 10 Dec 2026: "When they scan it off the shelf, a message pops up that
+     says there doesn't appear to be enough stock available for that. If the
+     stock is already set aside for another job's pull list, can the alert say
+     that too?" And: "The count can't go below zero without an alert to me."
+
+     Returns null when the shelf covers it, or what the app shows when it does
+     not. n is in the item's own unit (boxes for a box); the sums are done on
+     the singles' count, the same as the shelf. A line nobody has ever counted
+     has no number to be short of, so it never asks.
+     opts.ownHeld: count this job's own held stock as spoken for (the pull list
+     does; Mobilize does not, since those may be the very rolls being scanned).
+     opts.extraSingles: already on this load, not yet sent. */
+  AM.shortStock = function (itemId, n, jobId, opts) {
+    opts = opts || {};
+    if (!AM.derive) return null;
+    const item = stockById(itemId);
+    if (!item) return null;                       // machines are scanned one by one, never a count
+    const boxOf = it => (it && AM.boxOpensInto ? AM.boxOpensInto(it) : null);
+    const box = boxOf(item);
+    const base = box ? box.id : itemId;
+    const per = box ? Number(item.packSize) : 1;
+    const have = AM.derive().onHand.get(base);
+    if (have == null) return null;
+    const others = new Map(); let ownHeld = 0;
+    for (const [id, m] of pullState().stockHeld) {
+      const it = stockById(id), b = boxOf(it);
+      if ((b ? b.id : id) !== base) continue;
+      const mult = b ? Number(it.packSize) : 1;
+      for (const [jid, q] of m) {
+        if (jid === jobId) ownHeld += q * mult;
+        else others.set(jid, (others.get(jid) || 0) + q * mult);
+      }
+    }
+    const heldOthers = [...others.values()].reduce((a, q) => a + q, 0);
+    const extra = Number(opts.extraSingles) || 0;
+    const need = n * per;
+    const free = have - heldOthers - (opts.ownHeld ? ownHeld : 0) - extra;
+    if (need <= free + 0.0001) return null;
+    return { itemId, item, base, baseItem: stockById(base) || item, per, n, need, have, heldOthers,
+      others: [...others.entries()].map(([jid, q]) => ({ jobId: jid, qty: q })), extra, free };
+  };
+
+  const label = (it, q) => AM.qtyLabel ? AM.qtyLabel(it, q) : `${qty(q)}${it && it.uom ? ' ' + it.uom : ''}`;
+
+  /* The two choices Jen asked for, worded as she wrote them. */
+  AM.shortStockModal = function (info, { go, skip }) {
+    const b = info.baseItem;
+    const showed = info.have <= 0
+      ? (info.have < 0 ? `The app shows ${esc(qty(info.have))} (below zero), so the count is already off.` : 'The app shows none on the shelf.')
+      : `The app shows ${esc(label(b, info.have))} on the shelf.`;
+    AM.modal(`
+      <h3>There doesn't appear to be enough stock for this</h3>
+      <p><strong>${esc(info.item.name)}</strong>: taking ${esc(label(info.item, info.n))}${info.per > 1 ? ` (${esc(label(b, info.need))})` : ''}.</p>
+      <p>${showed}${info.extra ? ` ${esc(label(b, info.extra))} of it is already on this load.` : ''}</p>
+      ${info.others.length ? `<p class="bad">${esc(label(b, info.heldOthers))} of what is on the shelf is pulled and set aside for ${info.others.map(o => esc(AM.jobLabel(o.jobId))).join(', ')}. If you take it, that job will be short.</p>` : ''}
+      <button class="btn big" id="ssGo">I'm seeing some on the shelf. Mobilize the units I'm scanning and send an email for an inventory check.</button>
+      <button class="btn-ghost wide" id="ssSkip">You're right, there's none on the shelf. Don't mobilize this item.</button>
+    `, el => {
+      AM.$('#ssGo', el).onclick = () => { AM.closeModal(); go(); };
+      AM.$('#ssSkip', el).onclick = () => { AM.closeModal(); skip(); };
+    });
+  };
+
+  /* Kept in the log and emailed to the office by the server when it arrives
+     (netlify/functions/_stockalert.mjs), so a phone with no signal still gets
+     the email out once it syncs. */
+  AM.stockCheckEvent = function (info, jobId, n, via) {
+    return {
+      type: 'STOCK_CHECK', itemId: info.itemId, itemName: info.item.name,
+      countedOn: info.base, countedName: info.baseItem.name, countedUnit: info.baseItem.uom || '',
+      jobId, jobName: AM.jobLabel(jobId), qty: n, singles: n * info.per,
+      appShowed: info.have, alreadyOnLoad: info.extra || 0,
+      heldForOthers: info.others.map(o => ({ jobId: o.jobId, job: AM.jobLabel(o.jobId), qty: o.qty })),
+      via
+    };
   };
 
   AM.jtLine = function (j) {
@@ -231,10 +322,11 @@
     const row = l => {
       const mt = matchOf(l);
       const got = pulledQty(p.js, l);
+      const gone = sentQty(p.js, l);
       const viaMob = p.js.mob.get(l.key) || 0;
       const want = targetOf(p.js, l);
       const changed = want !== l.qty ? p.js.qtySet.get(l.key) : null;
-      const full = got + viaMob >= want - 0.0001;
+      const full = got + gone + viaMob >= want - 0.0001;
       const unitPulls = (p.js.lines.get(l.key) || []).filter(x => x.itemId && isUnit(x.itemId));
       const machine = mt && (mt.group || (mt.itemId && isUnit(mt.itemId)));
       /* Jen, 1 Dec: a line ticked off by hand has to be easy to set back to not
@@ -246,9 +338,10 @@
         <div class="pull-main">
           <strong>${esc(l.name)}</strong>
           <div class="pull-need">${changed
-            ? `<strong>${esc(qty(want))}</strong>${l.unit ? ' ' + esc(l.unit) : ''} going <span class="muted small">(sheet says ${esc(qty(l.qty))}, changed by ${esc(changed.by || 'the shop')})</span>`
+            ? `<strong>${esc(qty(want))}</strong>${l.unit ? ' ' + esc(l.unit) : ''} going <span class="muted small">(sheet says ${esc(qty(l.qty))}, changed by ${esc(changed.by || 'the shop')}${changed.reason ? ': ' + esc(changed.reason) : ''})</span>`
             : `${esc(qty(l.qty))}${l.unit ? ' ' + esc(l.unit) : ''}`}${got && !full ? ` · ${esc(qty(got))} pulled so far` : ''}
             ${!p.sent && !full && !(mt && mt.skip) ? `<button class="linkish pl-qty" data-key="${esc(l.key)}">Change how many</button>` : ''}</div>
+          ${gone && !full ? `<div class="muted small">${esc(qty(gone))} already sent to the job</div>` : ''}
           ${viaMob ? `<div class="muted small">${esc(qty(viaMob))} already sent through Mobilize</div>` : ''}
           ${mt && mt.skip && mt.asked ? `<div class="muted small">Office asked to set it up: ${esc(mt.asked.what)}</div>` : ''}
           <div class="muted small ${!mt ? 'warn-text' : ''}">${esc(matchLabel(mt))}${mt && mt.guess ? ' · a guess, check it' : ''}
@@ -257,9 +350,9 @@
         </div>
         <div class="pull-act">
           ${full
-            ? `<span class="pull-ok">${mt && mt.skip ? 'Ticked off by hand' : got ? 'Pulled and ready' : 'Sent through Mobilize'}</span>${undoBtn}`
+            ? `<span class="pull-ok">${got ? (mt && mt.skip ? 'Ticked off by hand' : 'Pulled and ready') : gone ? 'Sent to the job' : viaMob ? 'Sent through Mobilize' : want === 0 ? 'Not going' : 'Done'}</span>${undoBtn}`
             : machine
-              ? `<button class="btn pl-scan" data-key="${esc(l.key)}">Scan ${want - unitPulls.length - viaMob > 1 ? 'the next one' : 'it'}</button>${undoBtn}`
+              ? `<button class="btn pl-scan" data-key="${esc(l.key)}">Scan ${want - unitPulls.length - viaMob - gone > 1 ? 'the next one' : 'it'}</button>${undoBtn}`
               : `<button class="btn pl-go" data-key="${esc(l.key)}" ${mt ? '' : 'disabled'}>${mt && mt.skip ? 'Tick off by hand' : 'Pulled and ready'}</button>${undoBtn}`}
         </div>
       </div>`;
@@ -286,8 +379,8 @@
         ${p.sent
           ? `<p class="muted">Already sent. It is on the job now, and comes back through Tear down.</p>`
           : p.waiting
-            ? `<p class="muted">${p.waiting} line${p.waiting === 1 ? ' is' : 's are'} still waiting. Send what is pulled anyway only if the rest is not going.</p>
-               <button class="btn-ghost wide" id="plSendPart">Send what is pulled</button>`
+            ? `<p class="muted">${p.partSent ? 'Part of this load has already gone to the job. ' : ''}${p.waiting} line${p.waiting === 1 ? ' is' : 's are'} still waiting, so the job stays on Coming up until ${p.waiting === 1 ? 'it goes' : 'they go'}. If a line is not going at all, use Change how many and set it to 0.</p>
+               ${p.js.lines.size ? '<button class="btn-ghost wide" id="plSendPart">Send what is pulled</button>' : ''}`
             : `<p class="muted">Everything is pulled. Sending signs it all out to the job in one step.</p>
                <button class="btn big" id="plSend">Mobilize, send to job</button>`}
       </div>
@@ -343,12 +436,28 @@
       const l = lineOf(b.dataset.key); const mt = l && matchOf(l);
       if (!l || !mt) return;
       const pj = progress(j).js;
-      const got = pulledQty(pj, l) + (pj.mob.get(l.key) || 0);
+      const got = pulledQty(pj, l) + sentQty(pj, l) + (pj.mob.get(l.key) || 0);
       const left = Math.round((targetOf(pj, l) - got) * 10000) / 10000;
       if (!(left > 0)) return;
-      if (mt.guess && mt.itemId) await setMatch(l.key, { itemId: mt.itemId });
-      await AM.record({ type: 'PULL', jobId, line: l.key, itemId: mt.skip ? null : mt.itemId, qty: left });
-      AM.beep(true); AM.buzz();
+      const pull = async (n, check) => {
+        if (mt.guess && mt.itemId) await setMatch(l.key, { itemId: mt.itemId });
+        await AM.record({ type: 'PULL', jobId, line: l.key, itemId: mt.skip ? null : mt.itemId, qty: n });
+        if (check) await AM.record(AM.stockCheckEvent(check, jobId, n, 'pull list'));
+        AM.beep(true); AM.buzz();
+      };
+      /* Jen, 10 Dec: not enough on the shelf by the app's count, or what is
+         there is held for another job. Ask; the man at the shelf decides. */
+      const short = !mt.skip && mt.itemId ? AM.shortStock(mt.itemId, left, jobId, { ownHeld: true }) : null;
+      if (!short) return pull(left, null);
+      AM.beepDup();
+      AM.shortStockModal(short, {
+        go: () => pull(left, short),
+        skip: async () => {
+          await AM.record({ type: 'PULLQTY', jobId, line: l.key, qty: got, sheetQty: l.qty, reason: 'none on the shelf' });
+          AM.toast('Not going. The line is set to ' + qty(got) + ' and the rest of the list can still go.');
+          AM.render();
+        }
+      });
     });
 
     $$('.pl-undo').forEach(b => b.onclick = async () => {
@@ -402,7 +511,7 @@
     $$('.pl-qty').forEach(b => b.onclick = () => {
       const l = lineOf(b.dataset.key); if (!l) return;
       const pj = progress(j).js;
-      const cur = targetOf(pj, l), got = pulledQty(pj, l) + (pj.mob.get(l.key) || 0);
+      const cur = targetOf(pj, l), got = pulledQty(pj, l) + sentQty(pj, l) + (pj.mob.get(l.key) || 0);
       AM.modal(`
         <h3>${esc(l.name)}</h3>
         <p class="muted small">The sheet says ${esc(qty(l.qty))}${l.unit ? ' ' + esc(l.unit) : ''}. How many are going now? Use this when there is not enough on the shelf, or the PM wants only part of it to go now.</p>
@@ -450,7 +559,7 @@
         await AM.record({ type: 'PULL', jobId, line: l.key, itemId: u.id, qty: 1, scanned: true });
         AM.beep(true); AM.buzz();
         const pj = progress(j).js;
-        const now = (pj.lines.get(l.key) || []).length + (pj.mob.get(l.key) || 0);
+        const now = (pj.lines.get(l.key) || []).length + sentQty(pj, l) + (pj.mob.get(l.key) || 0);
         if (now >= targetOf(pj, l)) AM.closeScanner(() => AM.render());
       };
       AM.openScanner(onCode, {
@@ -479,7 +588,7 @@
     const a = $('#plSend'); if (a) a.onclick = () => send(false);
     const b = $('#plSendPart'); if (b) b.onclick = () => AM.modal(`
       <h3>Send only what is pulled?</h3>
-      <p class="muted small">Anything still waiting stays off the job. It can go later through Mobilize.</p>
+      <p class="muted small">Anything still waiting stays on the pull list, and the job stays on Coming up until the rest goes. It can go later from this list or through Mobilize.</p>
       <button class="btn big" id="spGo">Send what is pulled</button>
       <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button>
     `, el => { $('#spGo', el).onclick = () => { AM.closeModal(); send(true); }; });
@@ -494,6 +603,15 @@
     ? `<p class="muted small">Jobs, dates and mob sheets come from JobTread every 15 minutes in working hours.</p>
        <button class="btn-ghost" id="jtCheck">Check JobTread now</button>` : '';
   AM.after['#/upcoming'] = function () {
+    AM.$$('.up-off').forEach(x => x.onclick = () => AM.takeOffComingUp(x.dataset.id));
+    AM.$$('.up-back').forEach(x => x.onclick = async () => {
+      const j = (S.catalog.jobs || []).find(y => y.id === x.dataset.id);
+      if (!j) return;
+      j.comingUpOff = null;
+      await AM.saveCatalog();
+      AM.toast(AM.jobLabel(j.id) + ' is back on Coming up.');
+      AM.render();
+    });
     const b = AM.$('#jtCheck');
     if (!b) return;
     b.onclick = async () => {

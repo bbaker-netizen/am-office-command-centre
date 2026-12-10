@@ -296,12 +296,95 @@ export async function readJobTread(pave, org, linkedIds) {
   return { jobs, tasksByJob, subsByJob, live: new Set(live) };
 }
 
+/* ------------------------------------------- Shop / DOP done, nothing out */
+
+/* Jen, 10 Dec 2026: "If the shop prep or mobilization task gets checked off in
+   JobTread and nothing has been scanned out of inventory to that job, I'd like
+   an alert to come to me saying the job seems to be moving forward with
+   nothing out of inventory. After tomorrow, mobilizations without
+   corresponding inventory tracking aren't allowed anymore."
+
+   - Every Shop / DOP task on the job is 100% done, and the latest is dated on
+     or after MOB_ALERT_FROM (Netlify, default 2026-12-10), so jobs that went
+     out by hand before the rule are left alone.
+   - Nothing went to the job in the shop app: no ISSUE, TRANSFER in, or pull
+     list SEND.
+   - Seen that way on two checks at least 30 minutes apart, so a crew that
+     ticks the task and then scans the van is not reported.
+   - One email per job, ever. Kept in the "mob-alerts" store. */
+export const ALERTS = "mob-alerts";
+export const ALERT_WAIT_MS = 30 * 60 * 1000;
+
+export function doneShopTasks(tasks, from) {
+  const list = (tasks || []).filter(t => t && t.startDate);
+  if (!list.length || !list.every(t => Number(t.progress) >= 1)) return null;
+  const last = list.map(t => String(t.startDate).slice(0, 10)).sort().pop();
+  return last >= from ? list : null;
+}
+
+export function wentOut(events, shopJobId) {
+  return (events || []).some(e => e && (
+    (e.type === "ISSUE" && e.jobId === shopJobId) ||
+    (e.type === "TRANSFER" && e.toJobId === shopJobId) ||
+    (e.type === "SEND" && e.jobId === shopJobId)));
+}
+
+async function allEvents(s) {
+  const idx = (await s.get("ev-index", { type: "json" })) || { months: [] };
+  const out = [];
+  for (const m of idx.months || []) {
+    const doc = await s.get(m, { type: "json" });
+    if (doc && doc.events) out.push(...doc.events);
+  }
+  return out;
+}
+
+export async function noScanAlerts(s, jt, catalogJobs, { send, to, from = "2026-12-10", now = new Date().toISOString() }) {
+  const state = (await s.get(ALERTS, { type: "json" })) || { jobs: {} };
+  state.jobs = state.jobs || {};
+  const cands = [];
+  for (const j of jt.jobs) {
+    if (!jt.live.has(j.id)) continue;
+    const st = state.jobs[j.id];
+    if (st && (st.mailed || st.fine)) continue;
+    const done = doneShopTasks(jt.tasksByJob[j.id], from);
+    if (!done) { if (st) delete state.jobs[j.id]; continue; }
+    const shop = matchJob(catalogJobs, j);
+    if (!shop) continue;
+    cands.push({ j, shop, done });
+  }
+  const mailed = [];
+  if (cands.length) {
+    const events = await allEvents(s);
+    for (const { j, shop, done } of cands) {
+      if (wentOut(events, shop.id)) { state.jobs[j.id] = { fine: now }; continue; }
+      const st = state.jobs[j.id];
+      if (!st || !st.seen) { state.jobs[j.id] = { seen: now }; continue; }
+      if (Date.parse(now) - Date.parse(st.seen) < ALERT_WAIT_MS) continue;
+      if (!to || !to.length || !send) continue;
+      const by = [];
+      for (const t of done) for (const m of (t.assignedMemberships && t.assignedMemberships.nodes) || []) {
+        const nm = m && m.user && m.user.name; if (nm && !by.includes(nm)) by.push(nm);
+      }
+      const { noScanMessage } = await import("./_stockalert.mjs");
+      const msg = noScanMessage({ job: j.name, number: j.number, address: j.address, tasks: done, by });
+      try {
+        await send({ to: to.join(", "), subject: msg.subject, text: msg.text, html: msg.html, by: "JobTread check" });
+        state.jobs[j.id] = { ...st, mailed: now };
+        mailed.push(j.id);
+      } catch (e) { console.log("no scan alert failed:", e && e.message); }
+    }
+  }
+  await s.setJSON(ALERTS, state);
+  return mailed;
+}
+
 /* ------------------------------------------------------------------ the run */
 
 export const CATALOG = "catalog";
 export const STATE = "mob-sync";
 
-export async function runMobSync(s, { grantKey, organizationId, pave, by = "JobTread check", now = new Date().toISOString() }) {
+export async function runMobSync(s, { grantKey, organizationId, pave, by = "JobTread check", now = new Date().toISOString(), alerts = null }) {
   if (!grantKey || !organizationId) throw new Error("JobTread is not connected yet. Add the grant key in Settings.");
   const P = pave || paveWith(grantKey);
   const first = await s.get(CATALOG, { type: "json" });
@@ -313,10 +396,18 @@ export async function runMobSync(s, { grantKey, organizationId, pave, by = "JobT
     const cat = got.data;
     const r = plan(cat.jobs || [], jt.jobs, jt.tasksByJob, jt.subsByJob, now, jt.live);
     const result = { at: now, by, seen: jt.jobs.length, added: r.added, updated: r.updated };
-    if (!r.added.length && !r.updated.length) { await s.setJSON(STATE, result); return result; }
+    const finish = async () => {
+      if (alerts) {
+        try { result.noScan = await noScanAlerts(s, jt, r.jobs, { ...alerts, now }); }
+        catch (e) { result.noScanError = e.message; }
+      }
+      await s.setJSON(STATE, result);
+      return result;
+    };
+    if (!r.added.length && !r.updated.length) return finish();
     const doc = { ...cat, jobs: r.jobs, meta: { ...(cat.meta || {}), rev: ((cat.meta && cat.meta.rev) || 0) + 1, savedAt: now } };
     const w = await s.setJSON(CATALOG, doc, { onlyIfMatch: got.etag });
-    if (w && w.modified) { await s.setJSON(STATE, result); return result; }
+    if (w && w.modified) return finish();
   }
   throw new Error("The shop's list kept changing while JobTread was being read. It tries again at the next check.");
 }

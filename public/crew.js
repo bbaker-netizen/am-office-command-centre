@@ -213,6 +213,23 @@
     });
   }
 
+  /* What this load already takes off the same count, in singles: a box of
+     duct tape and three loose rolls both come off CON-09. */
+  function onLoadSingles(itemId) {
+    if (!session) return 0;
+    const boxOf = it => (it && AM.boxOpensInto ? AM.boxOpensInto(it) : null);
+    const stock = AM.state.catalog.stock || [];
+    const it = stock.find(s => s.id === itemId), b = boxOf(it);
+    const base = b ? b.id : itemId;
+    let n = 0;
+    for (const l of session.lines) {
+      if (l.kind !== 'stock') continue;
+      const li = stock.find(s => s.id === l.id), lb = boxOf(li);
+      if ((lb ? lb.id : l.id) === base) n += l.qty * (lb ? Number(li.packSize) : 1);
+    }
+    return n;
+  }
+
   function removeLine(id) {
     const r = findItem(id);
     session.lines = session.lines.filter(x => x.id !== id);
@@ -313,18 +330,23 @@
       }
     }
     if (r.kind === 'stock') askQty(r, n => {
-      /* Materials pulled for other jobs are still on the shelf but spoken for.
-         Say so; the man at the shelf decides. */
-      const held = AM.pullState ? AM.pullState().stockHeld.get(r.item.id) : null;
-      if (held && session) {
-        const other = [...held.entries()].filter(([jid]) => jid !== session.jobId);
-        const have = AM.derive().onHand.get(r.item.id);
-        const spoken = other.reduce((a, [, q]) => a + q, 0);
-        if (other.length && have != null && have - spoken < n) {
-          AM.toast(`${AM.qtyLabel(r.item, spoken)} of these are pulled for ${other.map(([jid]) => jobLabel(jid)).join(', ')}. Check before you take them.`, 'warn');
-        }
-      }
-      addLine(r, n, scanned); if (after) after();
+      /* Jen, 10 Dec 2026: not enough on the shelf by the app's count, or what
+         is there is pulled and set aside for another job. Two choices: send
+         what is being scanned and email the office for an inventory check, or
+         leave it off the load. Materials only, and only on the way out. */
+      const short = session && session.mode === 'out' && AM.shortStock
+        ? AM.shortStock(r.item.id, n, session.jobId, { extraSingles: onLoadSingles(r.item.id) }) : null;
+      if (!short) { addLine(r, n, scanned); if (after) after(); return; }
+      AM.beepDup();
+      AM.shortStockModal(short, {
+        go: () => {
+          addLine(r, n, scanned);
+          const l = session && session.lines.find(x => x.id === r.item.id);
+          if (l) l.stockCheck = short;
+          if (after) after();
+        },
+        skip: () => { AM.toast(`${nameOf(r)} left off the load.`); if (after) after(); }
+      });
     });
     else { addLine(r, 1, scanned); if (after) after(); }
   }
@@ -2181,11 +2203,18 @@
       }
       const job = jobById(session.jobId) || {};
       const send = async () => {
-        await AM.recordMany(session.lines.map(l => ({
-          type: 'ISSUE', itemId: l.id, jobId: session.jobId, qty: l.qty,
-          scanned: l.scanned, fromLocation: 'SHOP',
-          dueBack: job.expectedReturn || null   // SOP: sign-out carries an expected return date
-        })));
+        await AM.recordMany([
+          ...session.lines.map(l => ({
+            type: 'ISSUE', itemId: l.id, jobId: session.jobId, qty: l.qty,
+            scanned: l.scanned, fromLocation: 'SHOP',
+            dueBack: job.expectedReturn || null   // SOP: sign-out carries an expected return date
+          })),
+          /* Sent although the app said the shelf was short: the office gets an
+             email for an inventory check (Jen, 10 Dec). Recorded with the load,
+             so a load that was cancelled sends nothing. */
+          ...session.lines.filter(l => l.stockCheck && AM.stockCheckEvent)
+            .map(l => AM.stockCheckEvent(l.stockCheck, session.jobId, l.qty, 'Mobilize'))
+        ]);
         const n = session.lines.length;
         session = null;
         AM.toast(`${n} line${n === 1 ? '' : 's'} on the job`);
@@ -2233,12 +2262,25 @@
      screen does not care which. */
   const waitingIds = () => new Set((AM.jobsWaitingToPull ? AM.jobsWaitingToPull() : []).map(x => x.j.id));
 
+  /* Jen, 10 Dec 2026:
+     - "When the mob is fully pulled, loaded and sent to site, the job comes off
+       Coming up. If it's only partly done, it stays on."
+     - "If a job gets cancelled or delayed, I need a way to reset it or take it
+       off the list. For a delay, I'd want it to come back when the new date is
+       set." Taken off is kept on the job with the shop prep date it had then.
+       When JobTread's Shop / DOP date changes, it comes back by itself. */
+  const takenOff = j => !!(j.comingUpOff && j.comingUpOff.mobDate === (j.mobDate || null));
+  const fullySent = j => !!(j.mobSheet && (j.mobSheet.lines || []).length && AM.pullProgress && AM.pullProgress(j).sent);
+  AM.comingUpTakenOff = () => (S.catalog.jobs || []).filter(j => !j.closed && takenOff(j));
+
   function upcomingMobs() {
     const today = AM.dayISO();
+    const waiting = waitingIds();
     return (S.catalog.jobs || [])
-      .filter(j => !j.closed && j.mobDate && (j.mobDate >= today || waitingIds().has(j.id)))
+      .filter(j => !j.closed && j.mobDate && (j.mobDate >= today || waiting.has(j.id)))
       /* Past Job Complete in JobTread, it is not coming up any more. */
       .filter(j => !['done', 'closed', 'lost'].includes((j.jt || {}).stage))
+      .filter(j => !takenOff(j) && !fullySent(j))
       .map(j => ({ j, days: AM.daysBetween(today, j.mobDate) }))
       .sort((a, b) => a.days - b.days || String(a.j.name).localeCompare(String(b.j.name)));
   }
@@ -2290,7 +2332,7 @@
         ${AM.why('This screen is for the person deciding what to pull off the shelf this week, not for the person loading the van this morning. It looks as far ahead as there are dates, so a job that needs forty rolls of poly is known about while there is still time to order them, rather than at six on the morning it goes out.')}
         ${AM.jtCheckButton ? AM.jtCheckButton() : ''}
         <a class="btn-ghost" href="#/">Back to the shop</a>
-      </div></div>`;
+      </div>${takenOffPanel()}</div>`;
     }
 
     const d = AM.derive();
@@ -2358,11 +2400,53 @@
 
             <div class="row">
               <a class="btn" href="#/out">Load this one</a>
+              ${office() ? `<button class="btn-ghost up-off" data-id="${esc(j.id)}">Take off Coming up</button>` : ''}
             </div>
           </div>`;
         }).join('')}
       </div>`).join('')}
+      ${takenOffPanel()}
     </div>`;
+  };
+
+  const office = () => !!(S.role && S.role !== 'crew');
+  const OFF_WHY = [
+    ['cancelled', 'Cancelled'],
+    ['delayed', 'Delayed, no new date yet'],
+    ['by hand', 'Already went out without the pull list']
+  ];
+  const offWord = k => (OFF_WHY.find(x => x[0] === k) || [k, k])[1];
+
+  function takenOffPanel() {
+    const list = office() ? AM.comingUpTakenOff() : [];
+    if (!list.length) return '';
+    return `<div class="panel">
+      <h4 class="grp">Taken off Coming up</h4>
+      <p class="muted small">Each one comes back by itself when its Shop / DOP date changes in JobTread.</p>
+      ${list.map(j => `<div class="up-need-row">
+        <span><strong>${esc(jobLabel(j.id))}</strong> <span class="muted small">${esc(offWord(j.comingUpOff.why))}, by ${esc(j.comingUpOff.by || 'the office')}</span></span>
+        <button class="linkish up-back" data-id="${esc(j.id)}">Put it back</button>
+      </div>`).join('')}
+    </div>`;
+  }
+
+  AM.takeOffComingUp = function (id) {
+    const j = (S.catalog.jobs || []).find(x => x.id === id);
+    if (!j) return;
+    AM.modal(`
+      <h3>Take ${esc(jobLabel(id))} off Coming up</h3>
+      <p class="muted small">Why? It comes back by itself when the Shop / DOP date changes in JobTread, so a delayed job shows again once the new date is set.</p>
+      ${OFF_WHY.map(([k, w]) => `<button class="btn-ghost wide up-why" data-why="${esc(k)}">${esc(w)}</button>`).join('')}
+      <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button>
+    `, el => {
+      $$('.up-why', el).forEach(b => b.onclick = async () => {
+        j.comingUpOff = { why: b.dataset.why, at: AM.nowISO(), by: S.me || '', mobDate: j.mobDate || null };
+        AM.closeModal();
+        await AM.saveCatalog();
+        AM.toast(`${jobLabel(id)} is off Coming up.`);
+        AM.render();
+      });
+    });
   };
 
   /* --------------------------------------------------- pre-mobilization ---- */

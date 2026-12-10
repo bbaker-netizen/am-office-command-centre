@@ -129,7 +129,11 @@ await press(".pl-go", TAPE);
 assert.equal(S.events.filter(e => e.type === "PULL" && e.line === TAPE).slice(-1)[0].qty, 18); ok("Pulled and ready then pulls only the 18 still to go");
 const pr = AM.pullProgress(job);
 await AM.record({ type: "SEND", jobId: "J1" });
-assert.equal(AM.pullProgress(job).js.mob.size, 0); ok("after Send to job, Mobilize counting starts fresh");
+/* Changed 10 Dec (Jen: a part load stays on Coming up): what went through
+   Mobilize keeps counting after a send, and what was sent counts on its line. */
+const after = AM.pullProgress(job);
+assert.equal(after.js.mob.get(TAPE), 18); assert.match(screen(), /Sent to the job|Pulled and ready|Sent through Mobilize/);
+assert.equal(after.sent, false); assert.equal(after.partSent, true); ok("after a part send, Mobilize still counts and the job is not called sent while a line waits");
 
 /* ---- the email itself */
 assert.deepEqual(recipients({ SHOP_SETUP_EMAIL: "jen@example.com, bad" }, null), ["jen@example.com"]); ok("SHOP_SETUP_EMAIL wins");
