@@ -248,6 +248,10 @@ export default async (req) => {
        own app. Freshly issued ones arrive complete and are kept. */
     const office = !req.amUser || !!req.amUser.office;
     const merged = mergeSecrets(incoming, existing, { office });
+    /* A phone is never sent anybody's PIN, so a PIN in what comes back was
+       issued just now. If this person may not issue them it was dropped above,
+       and the phone is told rather than shown Saved. */
+    const pinsRefused = !office && Array.isArray(incoming && incoming.users) && incoming.users.some(u => u && u.pin && u.pin.hash);
 
     const doc = {
       ...merged,
@@ -274,7 +278,7 @@ export default async (req) => {
        switching somebody off, or resetting their PIN, reaches the gate on the
        very next request rather than whenever something else happens to run. */
     try { await writeAuthIndex(s, doc); } catch (e) {}
-    return json({ ok: true, rev: doc.meta.rev, savedAt: doc.meta.savedAt });
+    return json({ ok: true, rev: doc.meta.rev, savedAt: doc.meta.savedAt, ...(pinsRefused ? { pinsRefused: true } : {}) });
   }
 
   /* ----------------------------------------------------------------- purge

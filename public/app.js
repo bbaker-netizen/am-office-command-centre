@@ -1087,14 +1087,23 @@ function mergeList(base, local, server, key, tombs, hasBase) {
   const bM = new Map((base || []).map(o => [rowKey(o, key), o]));
   const lM = new Map((local || []).map(o => [rowKey(o, key), o]));
   const dead = tombs || {};
+  /* A removal only counts against a row that existed before it. A name taken
+     off the list and later added back on purpose carries an addedAt newer than
+     the removal, so it stays. Without this, a person once removed (a test name,
+     a typo fixed) could never be added again under the same spelling: every
+     sync dropped them and their PIN with them (Nico, 2026-12-10). */
+  const alive = (row, id) => !dead[id] || !!(row && row.addedAt && String(row.addedAt) > String(dead[id]));
   const out = [];
   const seen = new Set();
 
   for (const sRow of (server || [])) {
     const id = rowKey(sRow, key);
     seen.add(id);
-    if (dead[id]) continue;                    // somebody deliberately removed it
     const lRow = lM.get(id);
+    if (!alive(sRow, id)) {                    // somebody deliberately removed it
+      if (lRow && alive(lRow, id)) out.push(lRow);   // and somebody added it back after
+      continue;
+    }
     if (!lRow) { out.push(sRow); continue; }   // this phone simply had not got it yet
     /* No confirmed copy to compare against means there is no evidence this
        phone changed anything, so the office's row stands. Without this, a phone
@@ -1112,7 +1121,7 @@ function mergeList(base, local, server, key, tombs, hasBase) {
   // basement at two in the morning is the whole reason this function exists.
   for (const lRow of (local || [])) {
     const id = rowKey(lRow, key);
-    if (seen.has(id) || dead[id]) continue;
+    if (seen.has(id) || !alive(lRow, id)) continue;
     out.push(lRow);
   }
   return out;
@@ -1399,12 +1408,20 @@ async function saveCatalog(opts = {}) {
     }
     return false;
   }
+  /* The office list in Netlify decides who may issue PINs. Somebody signed in
+     with their own PIN who is not on it can add a name, but the server keeps no
+     PIN they set. It used to say Saved anyway. */
+  const pinsRefused = !!res.pinsRefused;
   S.catalog.meta = { ...(S.catalog.meta || {}), rev: res.rev, savedAt: res.savedAt };
   S.catalogBase = JSON.parse(JSON.stringify(S.catalog));
   S.catalogDirty = false;
   await kvSet('catalog', S.catalog);
   await kvSet('catalogBase', S.catalogBase);
   await kvSet('catalogDirty', false);
+  if (pinsRefused) {
+    toast('The person is saved, but the PIN was not. Only the office can issue PINs. Go in through the command centre (Admin, then Shop) and issue it there.', 'bad');
+    return 'pinsRefused';
+  }
   if (!quiet) toast('Saved');
   return true;
 }

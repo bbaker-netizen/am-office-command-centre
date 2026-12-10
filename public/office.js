@@ -3553,7 +3553,12 @@
       if ((S.catalog.users || []).some(x => x.name.toLowerCase() === n.toLowerCase())) {
         AM.toast('That name is already on the list.', 'warn'); return;
       }
-      S.catalog.users.push({ id: AM.uid(), name: n, active: true });
+      /* Added on purpose, so any old removal of the same spelling no longer
+         applies. The addedAt is what tells other phones that, since they may
+         still hold the old removal. */
+      const dead = S.catalog.deleted && S.catalog.deleted.users;
+      if (dead) for (const k of Object.keys(dead)) if (k.toLowerCase() === n.toLowerCase()) delete dead[k];
+      S.catalog.users.push({ id: AM.uid(), name: n, active: true, addedAt: AM.nowISO() });
       $('#uNew').value = '';
       await AM.saveCatalog(); AM.render();
     };
@@ -3675,6 +3680,10 @@
         issued.push({ name: u.name, pin: v });
       }
       const ok = await AM.saveCatalog();
+      if (ok === 'pinsRefused') {
+        for (const u of need) { delete u.pin; delete u.pinSetAt; delete u.pinSetBy; }
+        pinAll.disabled = false; AM.render(); return;
+      }
 
       AM.modal(`
         <h3>${issued.length} PIN${issued.length === 1 ? '' : 's'} issued</h3>
@@ -3712,8 +3721,9 @@
           u.pin = { salt, hash: await AM.pinHash(v, salt) };
           u.pinSetAt = AM.nowISO();
           u.pinSetBy = S.me || '';
-          await AM.saveCatalog();
+          const saved = await AM.saveCatalog();
           AM.closeModal();
+          if (saved === 'pinsRefused') { delete u.pin; AM.render(); return; }
           AM.modal(`
             <h3>${esc(u.name)}: ${esc(v)}</h3>
             <p class="muted small">Write it nowhere. Tell them, watch them sign in once, and it is done. This is the last time it is readable.</p>
