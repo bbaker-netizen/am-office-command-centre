@@ -42,5 +42,5 @@ Asked for by Jen, 10 December 2026 (two emails to Bruce, the night before traini
 
 ## Tested
 - test/short-stock.test.mjs 31 checks, runs the real pull.js and the real server parts against the fake blob store.
-- 34 of 35 test files pass. cashflow-api.test.mjs fails the same way on main.
+- 32 of 33 test files pass. cashflow-api.test.mjs fails the same way on main.
 - Not run in a browser and not run against the live site. The Mobilize alert in crew.js is checked by reading only. The emails have not been sent for real.
