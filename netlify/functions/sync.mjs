@@ -22,6 +22,8 @@
 import { getStore } from "@netlify/blobs";
 import { authGate, stripSecrets, mergeSecrets, writeAuthIndex, requireOffice } from "./_auth.mjs";
 import { withLock } from "./_lock.mjs";
+import { mailStockChecks } from "./_stockalert.mjs";
+import { sendEmail } from "./mail.mjs";
 
 const STORE = "am-inventory";
 const CATALOG = "catalog";
@@ -205,6 +207,13 @@ export default async (req) => {
       return json({ error: "busy", message: e.message || "The office is busy. Trying again shortly." }, 503);
     }
     const { accepted, duplicates, seq } = out;
+
+    /* Sent although the shelf was short (Jen, 10 Dec): email the office. Only
+       movements stored just now, so a replay is never emailed twice. */
+    const fresh = new Set(accepted);
+    const checks = incoming.filter(e => e && fresh.has(e.id) && e.type === "STOCK_CHECK")
+      .map(e => ({ ...e, ...(by ? { sentBy: by } : {}) }));
+    if (checks.length) await mailStockChecks(s, checks, sendEmail);
 
     return json({
       accepted, duplicates,

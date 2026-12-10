@@ -4,6 +4,9 @@
 import { getStore } from "@netlify/blobs";
 import { localNow, inWorkingHours } from "./_assist.mjs";
 import { runMobSync } from "./_mobsync.mjs";
+import { alertRecipients } from "./_stockalert.mjs";
+import { sendEmail } from "./mail.mjs";
+import { ACCOUNTS } from "./_accounts.mjs";
 
 export default async () => {
   const s = getStore({ name: "am-inventory", consistency: "strong" });
@@ -11,7 +14,10 @@ export default async () => {
   const c = (await s.get("jobtread-key", { type: "json" })) || {};
   if (!c.grantKey) return new Response("JobTread not connected.");
   try {
-    const r = await runMobSync(s, { grantKey: c.grantKey, organizationId: c.organizationId });
+    let accts = null;
+    try { accts = await s.get(ACCOUNTS, { type: "json" }); } catch (e) {}
+    const alerts = { send: sendEmail, to: alertRecipients(process.env, accts), from: process.env.MOB_ALERT_FROM || "2026-12-10" };
+    const r = await runMobSync(s, { grantKey: c.grantKey, organizationId: c.organizationId, alerts });
     return new Response(`Saw ${r.seen}, added ${r.added.length}, updated ${r.updated.length}.`);
   } catch (e) {
     try { await s.setJSON("mob-sync", { at: new Date().toISOString(), error: e.message }); } catch (x) {}

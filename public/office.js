@@ -421,6 +421,7 @@
       case 'REPAIR_NOTE': return `added a note on ${nm(e.itemId)}: ${e.note || ''}`;
       case 'FIXED': return `put ${nm(e.itemId)} back in service${e.note ? ' · ' + e.note : ''}`;
       case 'COUNT': return `counted ${qty(e.qty)} ${nm(e.itemId)}`;
+      case 'STOCK_CHECK': return `sent ${qty(e.qty)} ${nm(e.itemId)} to ${jobLabel(e.jobId)} when the app showed ${e.appShowed == null ? 'no count' : qty(e.appShowed)} on the shelf (inventory check emailed)`;
       case 'RECEIVE': return `received ${qty(e.qty)} ${nm(e.itemId)}`;
       case 'DOP': return `${e.result === 'pass' ? 'passed' : 'FAILED'} the test on ${nm(e.itemId)}${e.cert ? ' · cert ' + e.cert : ''}`;
       case 'FILTER': return `changed the filter on ${nm(e.itemId)}`;
