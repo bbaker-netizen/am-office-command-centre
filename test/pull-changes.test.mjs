@@ -86,6 +86,11 @@ assert.equal(S.catalog.settings.mobMap[BAGS].itemId, "CON-08"); ok("scanning a s
 await (buttons["#mtScan"].onclick(), scanner("BAG-01"));
 press(".pl-match", NEG); buttons["#mtScan"].onclick(); await scanner("NEG-2");
 assert.equal(S.catalog.settings.mobMap[NEG].group, "Large NegAir"); ok("scanning a machine matches its group, not that one unit");
+/* Jen, 11 Dec: the scan that matches also counts, so nobody is asked again. */
+assert.ok(S.events.some(e => e.type === "PULL" && e.line === BAGS && e.qty > 0)); ok("scanning a shelf sticker to match also pulls the line");
+assert.ok(S.events.some(e => e.type === "PULL" && e.line === NEG && e.itemId === "NEG-2")); ok("scanning a machine to match also pulls that machine");
+await press(".pl-undo", BAGS); await press(".pl-undo", NEG);
+assert.ok(!AM.pullProgress(job).js.lines.get(BAGS) && !AM.pullProgress(job).js.lines.get(NEG)); ok("and Undo takes those pulls back");
 
 /* ---- 3. not in the app */
 lookup = inputs({ "#naWhat": "Orange marking paint", "#naFor": "marking cut lines" });

@@ -708,8 +708,14 @@ function derive() {
         if (e.unitCost) received.set(e.itemId, e.unitCost);
         break;
 
-      case 'COUNT':   // somebody stood in front of the shelf and counted it
-        onHand.set(e.itemId, e.qty || 0);
+      /* Somebody stood in front of the shelf and counted it. Since 11 Dec
+         (Jen) stock that is pulled and ready is off the shelf, sitting on the
+         shop floor for its mob, so what Jake counts on the shelf is the count
+         less what is held. The count says how much was held when it was taken,
+         and the app's total is the shelf plus that. A count from before then
+         has no heldAtCount and reads exactly as it always did. */
+      case 'COUNT':
+        onHand.set(e.itemId, (e.qty || 0) + (Number(e.heldAtCount) || 0));
         break;
 
       case 'ADJUST':
@@ -807,6 +813,25 @@ function derive() {
         break;
       }
 
+      /* NEEDS CLEANING (Jen, 11 Dec): not broken, but it needs cleaning and
+         decontamination before it goes out again. Its own state, separate from
+         broken, and tagged out the same way until somebody says it is clean.
+         Coming off a job it settles the job's line, like Broken. */
+      case 'CLEAN_NEEDED': {
+        if (unitById.has(e.itemId)) {
+          settleUnit(e, 1);
+          unitAt.set(e.itemId, { where: 'cleaning', jobId: null, fromJobId: e.jobId || null, at: e.at, by: e.by, note: e.note || '' });
+        }
+        break;
+      }
+
+      case 'CLEANED':
+        if (unitById.has(e.itemId)) {
+          const was = unitAt.get(e.itemId);
+          if (was && was.where === 'cleaning') unitAt.set(e.itemId, { where: 'shop', jobId: null, at: e.at, by: e.by, cleanedAt: e.at });
+        }
+        break;
+
       case 'REPAIR_NOTE':
         repairLog.set(e.itemId, [...(repairLog.get(e.itemId) || []), { kind: 'note', at: e.at, by: e.by, note: e.note || '' }]);
         break;
@@ -890,6 +915,18 @@ function derive() {
       if (!overdue.some(o => o.itemId === e.itemId)) {
         overdue.push({ itemId: e.itemId, jobId: at.jobId, dueBack: e.dueBack, since: at.at, by: at.by });
       }
+    }
+  }
+
+  /* Waste is read through jobcalc.js, so an edited load (wrong type, wrong
+     count, normal or heavy) reads the same here, on the JobTread task and in
+     the job report. The totals keep the shape the screens already use. */
+  if (window.AMJobCalc) {
+    const jobs = new Set(S.events.filter(e => e.type === 'WASTE').map(e => e.jobId));
+    waste.clear();
+    for (const j of jobs) {
+      const w = AMJobCalc.wasteOf(S.events, j);
+      waste.set(j, { bags: w.bags, trailers: w.trailers, clean: w.totals.clean, asbestos: w.totals.asbestos, loads: w.loads });
     }
   }
 
@@ -987,7 +1024,29 @@ AM.recoverOrphanJobs = recoverOrphanJobs;
    pending count sits on every screen and why the app has to be installed to
    the home screen rather than left as a Safari tab. */
 
+/* Jen, 11 Dec: "Each item scanned to a job carries its unit cost, so the job
+   shows material cost from the day it goes out." Added here, where every
+   movement is made, so no screen can forget it. A transfer carries the cost
+   it had on the job it came from (worked out in jobcalc.js), so only an ISSUE
+   is stamped. Machines are not costed. */
+function withCost(e) {
+  /* Jen, 11 Dec: "When something moves between jobs with the transfer button,
+     its cost moves with it." The cost it carries is what it cost on the job it
+     is leaving. */
+  if (e.type === 'TRANSFER' && e.unitCost == null && e.itemId && e.fromJobId && window.AMJobCalc &&
+      ((S.catalog && S.catalog.stock) || []).some(x => x.id === e.itemId)) {
+    const l = AMJobCalc.jobCost(S.catalog, S.events, e.fromJobId).lines.find(x => x.itemId === e.itemId);
+    return l && l.unitCost > 0 ? { ...e, unitCost: l.unitCost } : e;
+  }
+  if (e.type !== 'ISSUE' || e.unitCost != null || !e.itemId) return e;
+  const it = ((S.catalog && S.catalog.stock) || []).find(x => x.id === e.itemId);
+  if (!it) return e;
+  const c = window.AMJobCalc ? AMJobCalc.unitCostNow(it) : (Number(it.price) > 0 ? Number(it.price) : null);
+  return c == null ? { ...e, noCost: true } : { ...e, unitCost: c };
+}
+
 async function record(evt) {
+  evt = withCost(evt);
   const e = {
     id: uid(),
     at: nowISO(),
@@ -1011,7 +1070,8 @@ AM.record = record;
    is one round trip rather than twenty. */
 async function recordMany(list) {
   const out = [];
-  for (const evt of list) {
+  for (const evt0 of list) {
+    const evt = withCost(evt0);
     const e = { id: uid(), at: nowISO(), by: S.me || 'unknown', byId: S.meId || null, ...evt };
     S.events.push(e);
     S.outbox.push(e);
@@ -1128,6 +1188,21 @@ function mergeList(base, local, server, key, tombs, hasBase) {
 }
 
 function mergeCatalog(local, server, base) {
+  /* Inside, so the function stands on its own (the tests lift it out whole). */
+  const plainObj = v => v && typeof v === 'object' && !Array.isArray(v);
+  /* Three way merge of plain objects: base is what both sides last agreed on. */
+  function merge3(base, local, server) {
+    const out = { ...server };
+    const keys = new Set([...Object.keys(local || {}), ...Object.keys(base || {})]);
+    for (const k of keys) {
+      const b = base ? base[k] : undefined, l = local ? local[k] : undefined, s = server ? server[k] : undefined;
+      if (same(l, b)) continue;                       // this phone did not touch it
+      if (plainObj(l) && plainObj(s) && (plainObj(b) || b === undefined)) out[k] = merge3(b || {}, l, s);
+      else if (l === undefined) delete out[k];        // removed here (a cleared match)
+      else out[k] = l;
+    }
+    return out;
+  }
   if (!server) return local;
   if (!local) return server;
   const b = base || {};              // no baseline is not a licence to delete
@@ -1143,11 +1218,21 @@ function mergeCatalog(local, server, base) {
      Keep this phone's copy only when it has actually been changed here against a
      real baseline. With no baseline the server's copy is the better answer,
      because the seed's settings are defaults nobody chose. */
-  const touched = base && !same(local.settings || {}, b.settings || {});
-  out.settings = touched ? (local.settings || {}) : (server.settings || {});
+  /* SETTING BY SETTING, NOT THE WHOLE OBJECT (Jen, 11 Dec training)
+     This used to keep the whole of this phone's settings whenever it had
+     changed any one of them. Every pull list match is saved in settings
+     (mobMap), so when the crew were matching on several phones at once, the
+     last phone to save put back its own copy of every match and wiped out the
+     ones the others had just made. That is "scan to match asks them to match
+     again". Now each setting, and each match inside mobMap, is merged on its
+     own: what this phone changed wins, everything else comes from the office. */
+  out.settings = base ? merge3(b.settings || {}, local.settings || {}, server.settings || {})
+    : (server.settings || {});
   out.meta = server.meta || local.meta;
   return out;
 }
+
+
 
 /* The one deliberate removal path in the app, on the settings screen. Writing it
    down is what lets every other phone honour it without absence having to mean
@@ -1384,14 +1469,18 @@ async function saveCatalog(opts = {}) {
      change onto it, and saves again. A new job is an addition, not an argument.
      One retry only, so a genuinely stuck save cannot spin. */
   if (r.status === 409) {
-    if (opts.retried) { if (!quiet) toast(res.message || 'Could not save that yet. It is safe on this phone.', 'warn'); return false; }
+    /* Three tries, a short random wait between them, so a shop full of phones
+       saving matches at the same moment take turns instead of all losing. */
+    const tries = opts.retried || 0;
+    if (tries >= 3) { if (!quiet) toast(res.message || 'Could not save that yet. It is safe on this phone and goes up on the next sync.', 'warn'); return false; }
+    await new Promise(ok => setTimeout(ok, 200 + Math.random() * 600 * (tries + 1)));
     try {
       const fresh = await (await fetch('/api/sync?events=0')).json();
       if (fresh && fresh.catalog) {
         S.catalog = mergeCatalog(S.catalog, fresh.catalog, S.catalogBase);
         S.catalogBase = fresh.catalog;
         await kvSet('catalogBase', S.catalogBase);
-        return await saveCatalog({ ...opts, retried: true });
+        return await saveCatalog({ ...opts, retried: tries + 1 });
       }
     } catch (e) {}
     if (!quiet) toast('Could not save that yet. It is safe on this phone.', 'warn');
@@ -1994,8 +2083,11 @@ function render() {
       if (winY && Math.abs((window.scrollY || 0) - winY) > 1) window.scrollTo(0, winY);
     }
   } catch (e) {
-    view.innerHTML = `<div class="panel"><h2>Something went wrong on this screen</h2><p class="muted">${esc(e.message)}</p></div>`;
+    view.innerHTML = `<div class="panel"><h2>Something went wrong on this screen</h2><p class="muted">${esc(e.message)}</p>
+      <p class="muted small">The office has been sent this error. Go back and try again, or open it from Coming up.</p>
+      <a class="btn-ghost" href="#/">Back to the shop</a></div>`;
     console.error(e);
+    reportProblem(e, 'screen ' + r);
   }
   $('#foot').innerHTML = `<span>A&amp;M Abatement Services</span><span class="sep">·</span>` +
     `<span>${S.catalog.units.length} machines, ${S.catalog.stock.length} shelf items</span>` +
@@ -2003,6 +2095,29 @@ function render() {
     (S.installed ? '' : `<span class="sep">·</span><span class="warn-text">Add this to your home screen. In a browser tab the phone throws away anything waiting after a week.</span>`);
 }
 AM.render = render;
+
+/* Jen, 11 Dec: several training glitches ("the pull list wouldn't open for
+   some of the crew") could not be traced afterwards, because nothing a phone
+   saw ever reached anyone. A screen that fails now tells the server what
+   failed, where and on which version, at most once every ten seconds and once
+   per message. Read on Settings by the office, under "Problems phones hit". */
+const reported = new Set();
+let lastReport = 0;
+function reportProblem(err, where) {
+  try {
+    const message = String((err && (err.message || err.reason)) || err || 'unknown').slice(0, 400);
+    const key = message + '|' + where;
+    if (reported.has(key) || Date.now() - lastReport < 10000) return;
+    reported.add(key); lastReport = Date.now();
+    fetch('/api/sync?report=1', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message, where: String(where || '') + (err && err.stack ? ' | ' + String(err.stack).split('\n').slice(0, 3).join(' / ') : ''),
+        route: location.hash, app: 'am-inv-v113', device: navigator.userAgent.slice(0, 120) }) }).catch(() => {});
+  } catch (e) {}
+}
+AM.reportProblem = reportProblem;
+window.addEventListener('error', e => reportProblem(e.error || e.message, 'page'));
+window.addEventListener('unhandledrejection', e => reportProblem(e.reason, 'promise'));
+
 AM.screens = {};
 AM.after = {};
 

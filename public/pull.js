@@ -61,7 +61,7 @@
       else if (e.type === 'SEND') {
         sentAt.set(e.jobId, e.at);
         for (const p of pulls.values()) if (p.live && p.jobId === e.jobId) { p.live = false; p.sent = true; }
-      } else if (e.itemId && ['ISSUE', 'TRANSFER', 'REPAIR', 'MISSING', 'WRITEOFF'].includes(e.type)) {
+      } else if (e.itemId && ['ISSUE', 'TRANSFER', 'REPAIR', 'CLEAN_NEEDED', 'MISSING', 'WRITEOFF'].includes(e.type)) {
         /* A held machine that went anywhere else is no longer held. */
         for (const p of pulls.values()) if (p.live && p.itemId === e.itemId && isUnit(e.itemId) && e.at >= p.at) p.live = false;
       }
@@ -86,6 +86,28 @@
     return { byJob, unitHold, stockHeld, sentAt, qtySet, issued };
   }
   AM.pullState = pullState;
+
+  /* Pulled and ready, set aside for a mob that has not gone out yet, in the
+     shelf count's own unit (a box held counts as its singles). Jen, 11 Dec:
+     once it is pulled and ready it is off the shelf, sitting on the shop
+     floor, so the shelf is the app's total less this. */
+  AM.heldOf = function (id, st) {
+    st = st || pullState();
+    let n = 0;
+    for (const [itemId, m] of st.stockHeld) {
+      const it = (S.catalog.stock || []).find(x => x.id === itemId);
+      const b = it && AM.boxOpensInto ? AM.boxOpensInto(it) : null;
+      if ((b ? b.id : itemId) !== id) continue;
+      const mult = b ? Number(it.packSize) : 1;
+      for (const q of m.values()) n += (q || 0) * mult;
+    }
+    return Math.round(n * 10000) / 10000;
+  };
+  /* What Jake can count on the shelf right now, or null if never counted. */
+  AM.shelfOf = function (id, st) {
+    const n = AM.derive().onHand.get(id);
+    return n == null ? null : Math.round((n - AM.heldOf(id, st)) * 10000) / 10000;
+  };
 
   const isUnit = id => (S.catalog.units || []).some(u => u.id === id);
   const unitById = id => (S.catalog.units || []).find(u => u.id === id);
@@ -304,7 +326,13 @@
   AM.screens['#/pull'] = function () {
     const m = /job=([^&]+)/.exec(location.hash);
     const j = m ? (S.catalog.jobs || []).find(x => x.id === decodeURIComponent(m[1])) : null;
-    if (!j) return `<div class="wrap"><div class="panel"><h2>That job is not on this phone</h2><a class="btn-ghost" href="#/upcoming">Back to Coming up</a></div></div>`;
+    /* Jen, 11 Dec: "The pull list wouldn't open for some of the crew." A phone
+       that has not picked up the latest job list from the office lands here.
+       It used to be a dead end; now it fetches the list and tries again. */
+    if (!j) return `<div class="wrap"><div class="panel"><h2>That job is not on this phone yet</h2>
+      <p class="muted">This phone has not picked up the latest job list from the office. Check for it now. It needs a bar of signal.</p>
+      <button class="btn big" id="plFetch">Check for it now</button>
+      <a class="btn-ghost" href="#/upcoming">Back to Coming up</a></div></div>`;
     const sheet = j.mobSheet;
     if (!sheet || !(sheet.lines || []).length) {
       return `<div class="wrap"><div class="panel"><h2>${esc(AM.jobLabel(j.id))}</h2>
@@ -365,7 +393,7 @@
         <p class="muted small">${esc(j.address || '')}${j.mobDate ? ' · shop prep ' + esc(AM.dayShort(j.mobDate)) : ''}${who ? ' · pulling: ' + esc(who) : ''}</p>
         ${j.jt && j.jt.status ? `<p class="muted small">${esc(AM.jtLine(j))}</p>` : ''}
         <p class="${p.waiting ? 'bad' : ''}"><strong>${p.done} of ${p.total}</strong> pulled${p.waiting ? `, ${p.waiting} waiting` : ', all ready'}.</p>
-        <p class="muted small">Pulled and ready holds it for this job. Anyone who scans it for another job is asked first.</p>
+        <p class="muted small">Pulled and ready takes it off the shelf count and holds it for this job. Anyone who scans it for another job is asked first. Undo puts it back on the shelf.</p>
       </div>
       ${(sheet.notes || []).length ? `<div class="panel note"><h2>Also asked for</h2>
         ${sheet.notes.map(n => `<p>${esc(n.text).replace(/\n/g, '<br>')}</p>`).join('')}
@@ -429,11 +457,21 @@
     const m = /job=([^&]+)/.exec(location.hash);
     const jobId = m ? decodeURIComponent(m[1]) : null;
     const j = (S.catalog.jobs || []).find(x => x.id === jobId);
+    const fb = $('#plFetch');
+    if (fb) fb.onclick = async () => {
+      fb.disabled = true; fb.textContent = 'Checking…';
+      try { await AM.sync({}); } catch (e) {}
+      const now = (S.catalog.jobs || []).find(x => x.id === jobId);
+      if (!now) { AM.toast('Still not here. Ask the office to press Check JobTread now, then try again.', 'warn'); AM.reportProblem && AM.reportProblem('pull list job not on phone after sync: ' + jobId, 'pull'); }
+      AM.render();
+    };
     if (!j || !j.mobSheet) return;
     const lineOf = key => j.mobSheet.lines.find(l => l.key === key);
 
-    $$('.pl-go').forEach(b => b.onclick = async () => {
-      const l = lineOf(b.dataset.key); const mt = l && matchOf(l);
+    /* Pulled and ready for a material line: everything still to go on it.
+       Used by the button, and by scanning the sticker to match (Jen, 11 Dec:
+       scanning to match then asked them to do it again). */
+    const pullStockLine = async (l, mt) => {
       if (!l || !mt) return;
       const pj = progress(j).js;
       const got = pulledQty(pj, l) + sentQty(pj, l) + (pj.mob.get(l.key) || 0);
@@ -444,6 +482,7 @@
         await AM.record({ type: 'PULL', jobId, line: l.key, itemId: mt.skip ? null : mt.itemId, qty: n });
         if (check) await AM.record(AM.stockCheckEvent(check, jobId, n, 'pull list'));
         AM.beep(true); AM.buzz();
+        AM.toast(`${qty(n)}${l.unit ? ' ' + l.unit : ''} pulled and ready.`);
       };
       /* Jen, 10 Dec: not enough on the shelf by the app's count, or what is
          there is held for another job. Ask; the man at the shelf decides. */
@@ -458,6 +497,11 @@
           AM.render();
         }
       });
+    };
+
+    $$('.pl-go').forEach(b => b.onclick = () => {
+      const l = lineOf(b.dataset.key);
+      return pullStockLine(l, l && matchOf(l));
     });
 
     $$('.pl-undo').forEach(b => b.onclick = async () => {
@@ -486,14 +530,32 @@
         if (sk) sk.onclick = () => { AM.closeModal(); askNotInApp(l, jobId); };
         $('#mtScan', el).onclick = () => {
           AM.closeModal();
+          /* Jen, 11 Dec: "Scan to match asks them to match again after they've
+             already scanned the item" and "when they match two of the same
+             item, it only matches one". The scan that sets the match now also
+             counts: a machine scanned is that machine pulled, and the scanner
+             stays open for the next one if the line wants more; a shelf
+             sticker scanned pulls what the line still needs, with the usual
+             short stock check. */
           AM.openScanner(async code => {
             const r = AM.findItem(code);
             if (!r) { AM.beep(false); AM.toast('Nothing here is tagged that.', 'bad'); return; }
             const u = r.kind === 'unit' ? r.item : null;
-            await setMatch(l.key, u ? { group: u.group || u.name } : { itemId: r.item.id });
+            const m2 = u ? { group: u.group || u.name } : { itemId: r.item.id };
+            await setMatch(l.key, m2);
             AM.beep(true); AM.buzz();
-            AM.closeScanner(() => { AM.toast(`${l.name} is now ${matchLabel(matchOf(l))}.`); AM.render(); });
-          }, { title: `Match: ${l.name}`, hint: 'Scan the sticker on the shelf edge or on the machine', onClose: () => AM.render() });
+            if (u) {
+              const ok = await pullMachine(l, m2, u);
+              const left = machineLeft(l);
+              if (ok && left > 0) {
+                AM.closeScanner(() => { AM.toast(`${l.name} matched and ${u.id} pulled. Scan the next one.`); scanMachines(l, m2); });
+              } else {
+                AM.closeScanner(() => { AM.toast(ok ? `${l.name} matched and ${u.id} pulled.` : `${l.name} matched. ${u.id} could not be pulled.`); AM.render(); });
+              }
+            } else {
+              AM.closeScanner(() => pullStockLine(l, m2).then(() => AM.render()));
+            }
+          }, { title: `Match: ${l.name}`, hint: 'Scan the sticker on the shelf edge or on the machine. It is matched and pulled in one go.', onClose: () => AM.render() });
         };
         const cl = $('#mtClear', el);
         if (cl) cl.onclick = async () => { AM.closeModal(); await clearMatch(l.key); AM.render(); };
@@ -538,37 +600,57 @@
       });
     });
 
-    $$('.pl-scan').forEach(b => b.onclick = () => {
-      const l = lineOf(b.dataset.key); const mt = l && matchOf(l);
-      if (!l || !mt) return;
-      const onCode = async code => {
-        const r = AM.findItem(code);
-        if (!r || r.kind !== 'unit') { AM.beep(false); AM.toast('Scan the machine itself.', 'bad'); return; }
-        const u = r.item;
-        const at = AM.derive().unitAt.get(u.id);
-        if (at && at.where !== 'shop' && at.where !== undefined) { AM.beep(false); AM.toast(`${u.id} is not in the shop (${at.where}).`, 'bad'); return; }
+    /* One machine pulled for a machine line. Returns true when it was. */
+    const pullMachine = async (l, mt, u) => {
+        const at = AM.derive ? AM.derive().unitAt.get(u.id) : null;
+        if (at && at.where !== 'shop' && at.where !== undefined) {
+          AM.beep(false);
+          AM.toast(at.where === 'cleaning' ? `${u.id} needs cleaning before it goes out.` : `${u.id} is not in the shop (${at.where}).`, 'bad');
+          return false;
+        }
         const want = mt.group || (unitById(mt.itemId) || {}).group;
-        if (want && u.group !== want) { AM.beepDup(); AM.toast(`${u.id} is a ${u.group || u.name}, not a ${want}.`, 'warn'); return; }
+        if (want && u.group !== want) { AM.beepDup(); AM.toast(`${u.id} is a ${u.group || u.name}, not a ${want}.`, 'warn'); return false; }
         const hold = pullState().unitHold.get(u.id);
-        if (hold && hold.jobId === jobId) { AM.beepDup(); AM.toast(`${u.id} is already pulled for this job.`, 'warn'); return; }
+        if (hold && hold.jobId === jobId) { AM.beepDup(); AM.toast(`${u.id} is already pulled for this job.`, 'warn'); return false; }
         if (hold) {
-          if (!confirm(`${u.id} is pulled for ${AM.jobLabel(hold.jobId)}. Take it for this job instead?`)) return;
+          if (!confirm(`${u.id} is pulled for ${AM.jobLabel(hold.jobId)}. Take it for this job instead?`)) return false;
           await AM.record({ type: 'UNPULL', pullId: hold.id, jobId: hold.jobId });
         }
         if (mt.guess) await setMatch(l.key, { group: mt.group, itemId: mt.itemId });
         await AM.record({ type: 'PULL', jobId, line: l.key, itemId: u.id, qty: 1, scanned: true });
         AM.beep(true); AM.buzz();
-        const pj = progress(j).js;
-        const now = (pj.lines.get(l.key) || []).length + sentQty(pj, l) + (pj.mob.get(l.key) || 0);
-        if (now >= targetOf(pj, l)) AM.closeScanner(() => AM.render());
+        return true;
+    };
+    const machineLeft = l => {
+      const pj = progress(j).js;
+      return targetOf(pj, l) - ((pj.lines.get(l.key) || []).length + sentQty(pj, l) + (pj.mob.get(l.key) || 0));
+    };
+    /* The scanner for a machine line, kept open until the line has all it
+       needs. Two of the same machine means two scans, and the count on the
+       scanner says how many are still wanted. */
+    const scanMachines = (l, mt) => {
+      const onCode = async code => {
+        const r = AM.findItem(code);
+        if (!r || r.kind !== 'unit') { AM.beep(false); AM.toast('Scan the machine itself.', 'bad'); return; }
+        const ok = await pullMachine(l, mt, r.item);
+        if (!ok) return;
+        const left = machineLeft(l);
+        if (left <= 0) AM.closeScanner(() => { AM.toast(`${l.name}: all ${targetOf(progress(j).js, l)} pulled.`); AM.render(); });
+        else AM.toast(`${r.item.id} pulled. ${left} more to scan.`);
       };
       AM.openScanner(onCode, {
-        title: `${l.name}: ${targetOf(progress(j).js, l)} needed`,
+        title: `${l.name}: ${machineLeft(l)} still needed`,
         hint: 'Scan each machine as it comes off the shelf',
         altLabel: 'Pick it off the list',
         onAlt: () => AM.closeScanner(() => AM.pickList(id => onCode(id))),
         onClose: () => AM.render()
       });
+    };
+
+    $$('.pl-scan').forEach(b => b.onclick = () => {
+      const l = lineOf(b.dataset.key); const mt = l && matchOf(l);
+      if (!l || !mt) return;
+      scanMachines(l, mt);
     });
 
     const send = async (part) => {

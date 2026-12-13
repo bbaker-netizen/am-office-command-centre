@@ -446,7 +446,11 @@
           <p class="muted">Count what is there, set a minimum, and the app tells you when it runs low. Press Edit on a line to fix its name, unit or group.</p></div>
           <input id="shq" class="search" placeholder="Search by name, code or group" autocomplete="off">
         </div>
-        ${AM.why('Two different things happen on this screen. Counting is somebody standing at the shelf saying what is there, and it replaces the number. Arrived is stock coming in off an order, and it adds to it. Never retype a count to record a delivery: the difference between what was bought and what is there is what tells you whether anything is walking. The minimum is meant to be moved: buffer it when it is busy, tighten it when it is slow.')}
+        <div class="callout">
+          <p><strong>Three numbers on every line.</strong> <b>On the shelf</b> is what you can count right now. <b>Pulled for mobs</b> is pulled and ready, sitting on the shop floor for a mob that has not gone out. <b>Total</b> is the two added together.</p>
+          <p><strong>Two buttons, never both for the same delivery.</strong> <b>Count</b> is for when you have stood at the shelf and counted it: type what is on the shelf and it replaces the number. <b>Arrived</b> is for a delivery: type only how many came in and it adds them. Example: the shelf shows 10 rolls and 2 more come in. Press Arrived and type 2. The shelf then shows 12. Do not also count it to 12, or it is added twice.</p>
+        </div>
+        ${AM.why('The difference between what was bought and what is on the shelf is what tells you whether anything is walking, which is why a delivery is added with Arrived rather than typed over the count. The minimum is meant to be moved: buffer it when it is busy, tighten it when it is slow.')}
         ${priceSource()}
 
         <!-- What you can do to this list belongs on this list. Burying add,
@@ -482,7 +486,7 @@
               <select class="bulk-vendor" data-g="${esc(g)}">${vOpts('')}</select></label>` : ''}
           </div>
           <table class="tbl shelf-tbl"><thead><tr>
-            <th>Item</th><th>Pulled by</th><th class="n">How many in one</th><th class="n">On hand</th><th></th><th class="n">Min</th><th class="n">Max</th><th class="n">Last paid</th><th>Bought from</th><th>Part rolls come back</th><th></th>
+            <th>Item</th><th>Pulled by</th><th class="n">How many in one</th><th class="n">On the shelf</th><th class="n">Pulled for mobs</th><th class="n">Total</th><th></th><th class="n">Min</th><th class="n">Max</th><th class="n">Last paid</th><th>Bought from</th><th>Part rolls come back</th><th></th>
           </tr></thead><tbody>
           ${S.catalog.stock.filter(s => s.group === g).map(s => {
             const n = d.onHand.get(s.id);
@@ -543,13 +547,24 @@
                    2026-12-03): it is counted on the single, so it is said here
                    and the count box is left off. */
                 const t = AM.boxOpensInto(s);
-                if (!t) return `<td class="n"><input class="cell" data-f="onHand" data-id="${esc(s.id)}" type="number" step="0.25" value="${n == null ? '' : n}" placeholder="count"></td>`;
+                /* Jen, 11 Dec: the count used to be a box you typed straight
+                   into, and it replaced the number the moment you clicked
+                   away. Now it is shown, with a Count button that says what
+                   will change before it changes it. */
+                if (!t) {
+                  const held = AM.heldOf ? AM.heldOf(s.id) : 0;
+                  const shelf = n == null ? null : Math.round((n - held) * 10000) / 10000;
+                  return `<td class="n">${shelf == null ? '<span class="muted">not counted</span>' : `<b class="${shelf < 0 ? 'bad-text' : ''}">${esc(qty(shelf))}</b>`}</td>
+                    <td class="n">${held ? esc(qty(held)) : '<span class="muted">0</span>'}</td>
+                    <td class="n">${n == null ? '<span class="muted">—</span>' : esc(qty(n))}</td>`;
+                }
                 const singles = d.onHand.get(t.id);
-                return `<td class="n small">${singles == null ? '<span class="muted">count ' + esc(t.id) + '</span>'
+                return `<td class="n small" colspan="3">${singles == null ? '<span class="muted">count ' + esc(t.id) + '</span>'
                   : esc(qty(Math.floor(singles / s.packSize))) + ' full + ' + esc(qty(Math.round((singles % s.packSize) * 100) / 100)) + ' loose'}
                   <div class="line-id">counted on ${esc(t.id)}</div></td>`;
               })()}
-              <td><button class="btn-ghost recv" data-id="${esc(s.id)}">Arrived</button></td>
+              <td class="nowrap">${AM.boxOpensInto(s) ? '' : `<button class="btn-ghost cnt-go" data-id="${esc(s.id)}">Count</button>`}
+                <button class="btn-ghost recv" data-id="${esc(s.id)}">Arrived</button></td>
               <td class="n"><input class="cell" data-f="min" data-id="${esc(s.id)}" type="number" step="1" value="${s.min == null ? '' : s.min}"></td>
               <td class="n"><input class="cell" data-f="max" data-id="${esc(s.id)}" type="number" step="1" value="${s.max == null ? '' : s.max}"></td>
               <td class="n">${s.price != null ? money(s.price) : '<span class="muted">—</span>'}</td>
@@ -581,6 +596,7 @@
   AM.after['#/shelf'] = function () {
     const dl = $('#shDl'); if (dl) dl.onclick = downloadSheet;
     $$('.recv').forEach(b => b.onclick = () => receiveModal(b.dataset.id));
+    $$('.cnt-go').forEach(b => b.onclick = () => countModal(b.dataset.id));
     $$('.cell').forEach(inp => inp.onchange = async () => {
       const id = inp.dataset.id, f = inp.dataset.f;
       const v = inp.value === '' ? null : parseFloat(inp.value);
@@ -674,6 +690,7 @@
       if (!a || a.where === 'shop') return { t: 'Shop', c: '' };
       if (a.where === 'job') return { t: jobLabel(a.jobId), c: '' };
       if (a.where === 'repair') return { t: 'Out of service', c: 'warn' };
+      if (a.where === 'cleaning') return { t: 'Needs cleaning', c: 'warn' };
       if (a.where === 'missing') return { t: 'Lost', c: 'bad' };
       return { t: 'Written off', c: 'bad' };
     };
@@ -853,6 +870,9 @@
         <label class="fld">Opens into<input id="mInto" value="${esc(s.opensInto || '')}" autocomplete="off" placeholder="tag of the single, like CON-08">
           <span class="fld-note">Only for a box that is also sold one at a time on its own sticker. The box then comes off the single's count: one box scanned is "how many in one" singles.</span></label>
         <label class="fld">Where it sits<input id="mShelf" value="${esc(s.shelf || '')}" autocomplete="off" placeholder="Bay 3, top shelf"></label>
+        <label class="fld">JobTread budget line<input id="mBudget" list="budgetLines" value="${esc(s.budgetLine || '')}" autocomplete="off" placeholder="Poly, 6 mil, roll">
+          <span class="fld-note">The line on a job's budget this is costed against, worded exactly as it is in JobTread. Used by the job cost report.</span></label>
+        <datalist id="budgetLines">${[...new Set(S.catalog.stock.map(x => x.budgetLine).filter(Boolean))].sort().map(b => `<option value="${esc(b)}">`).join('')}</datalist>
         <label class="fld">Tag<input id="mTag" value="${esc(s.id)}" autocomplete="off" ${fresh ? '' : 'disabled'}></label>
       </div>
       <label class="fld">Notes<input id="mNotes" value="${esc(s.notes || '')}" autocomplete="off"></label>
@@ -894,7 +914,7 @@
         if (tag !== s.id && takenIds().has(tag)) { warn.textContent = tag + ' is already taken, or was used once and removed. Pick another.'; return; }
         const twin = S.catalog.stock.find(x => x.id !== s.id && String(x.name || '').trim().toLowerCase() === name.toLowerCase() && x.group === group);
         if (twin) { warn.textContent = `${twin.id} in ${group} already has that name. Two lines with one name get pulled from the wrong one.`; return; }
-        const changes = { name, group, uom: $('#mUnit', el).value, shelf: v('mShelf'), notes: v('mNotes'),
+        const changes = { name, group, uom: $('#mUnit', el).value, shelf: v('mShelf'), notes: v('mNotes'), budgetLine: v('mBudget'),
           editedBy: S.me || '', editedAt: AM.nowISO() };
         if (pack != null) changes.packSize = pack; else delete s.packSize;
         if (into) changes.opensInto = into; else delete s.opensInto;
@@ -1056,6 +1076,56 @@
     );
   }
 
+  /* SHOP MATERIAL COST FOR THE BUDGET (Jen, 11 Dec 2026)
+     Worked out in jobcalc.js, the same code the server uses for the report the
+     job costing skill reads (/api/jobcost). Issued is costed when it went
+     out, returned is credited at that same cost, and net used is what the job
+     used. Marked final when the demob is finalized, with the date and who.
+     Until then it is "so far, not final", which is what a time and materials
+     progress bill can use: returns after that get credited on the next bill. */
+  function jobCostPanel(j) {
+    if (!AM.calc) return '';
+    const c = AM.calc.jobCost(S.catalog, S.events, j.id);
+    if (!c.lines.length) return '';
+    return `<h4 class="grp">Shop material cost for the budget</h4>
+      <p class="${c.final ? '' : 'warn-text'}"><strong>${c.final
+        ? `Final. Checked in at teardown ${esc(fmtWhen(c.finalAt))}${c.finalBy ? ' by ' + esc(c.finalBy) : ''}.`
+        : 'Not final. These are the numbers so far, until the demob is finalized.'}</strong></p>
+      <p class="muted small">Issued is what went out at the cost it went out at. Returned is what came back to the shelf, credited at the same cost. Net used is issued less returned, and is what the job used${c.final ? '' : ' so far'}. Before GST. Shop stock was paid for when it was bought, so this is for the job's budget only, not a bill to enter in QuickBooks.</p>
+      ${c.flags.noCost.length ? `<div class="jc-flag"><strong>No cost loaded:</strong> ${c.flags.noCost.map(x => esc(x.name) + ' (' + esc(x.itemId) + ')').join(', ')}. Fill in the price on Materials (Arrived, or Edit) and this costs itself.</div>` : ''}
+      ${c.flags.notMatched.length ? `<div class="jc-flag"><strong>Not matched to a budget line:</strong> ${c.flags.notMatched.length} item${c.flags.notMatched.length === 1 ? '' : 's'}. Set the JobTread budget line on Materials, Edit.</div>` : ''}
+      ${c.flags.priceToday.length ? `<p class="muted small">${c.flags.priceToday.length} item${c.flags.priceToday.length === 1 ? ' went' : 's went'} out before costs were recorded on the scan (11 Dec), so ${c.flags.priceToday.length === 1 ? 'it uses' : 'they use'} today's price.</p>` : ''}
+      <table class="tbl jc-tbl"><thead><tr><th>Budget line</th><th class="n">Issued</th><th class="n">Returned</th><th class="n">Net used</th></tr></thead><tbody>
+        ${c.budgetLines.map(g => `<tr class="${g.matched ? '' : 'low'}"><td><strong>${esc(g.budgetLine)}</strong>${g.noCost ? ' <span class="tag warn">cost missing</span>' : ''}</td>
+          <td class="n">${money(g.issuedCost)}</td><td class="n">${money(g.returnedCost)}</td><td class="n"><b>${money(g.netCost)}</b></td></tr>`).join('')}
+        <tr><td><strong>Total</strong></td><td class="n">${money(c.totals.issuedCost)}</td><td class="n">${money(c.totals.returnedCost)}</td><td class="n"><b>${money(c.totals.netCost)}</b></td></tr>
+      </tbody></table>
+      <details><summary class="muted small">Item by item</summary>
+      <table class="tbl jc-tbl"><thead><tr><th>Item</th><th class="n">Issued</th><th class="n">Returned</th><th class="n">Net used</th><th class="n">Each</th><th class="n">Net cost</th></tr></thead><tbody>
+        ${c.lines.map(l => `<tr><td>${esc(l.name)}<div class="line-id">${esc(l.itemId)}${l.budgetLine ? ' · ' + esc(l.budgetLine) : ''}</div></td>
+          <td class="n">${esc(qty(l.issued))}</td><td class="n">${esc(qty(l.returned))}</td><td class="n">${esc(qty(l.net))}</td>
+          <td class="n">${l.noCost ? '<span class="bad-text">none</span>' : money(l.unitCost)}</td><td class="n">${money(l.netCost)}</td></tr>`).join('')}
+      </tbody></table></details>
+      <button class="btn-ghost jc-dl" data-id="${esc(j.id)}">Download the cost report</button>`;
+  }
+
+  function jobCostCSV(j) {
+    const c = AM.calc.jobCost(S.catalog, S.events, j.id);
+    const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+    const lines = [['Job', AM.jobLabel(j.id)], ['Status', c.final ? 'final ' + (c.finalAt || '').slice(0, 10) + ' ' + (c.finalBy || '') : 'not final, so far'], []]
+      .map(r => r.map(cell).join(','));
+    lines.push(['Budget line', 'Item', 'Tag', 'Issued', 'Returned', 'Net used', 'Unit cost', 'Issued cost', 'Returned cost', 'Net cost', 'Flag'].map(cell).join(','));
+    for (const l of c.lines) lines.push([l.budgetLine || '(not matched)', l.name, l.itemId, l.issued, l.returned, l.net, l.unitCost, l.issuedCost, l.returnedCost, l.netCost,
+      l.noCost ? 'no cost loaded' : l.priceToday ? "today's price" : ''].map(cell).join(','));
+    lines.push(['Total', '', '', '', '', '', '', c.totals.issuedCost, c.totals.returnedCost, c.totals.netCost, ''].map(cell).join(','));
+    const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'Job cost ' + String(j.number || j.id).replace(/[^A-Za-z0-9 -]/g, '') + ' ' + AM.dayISO() + '.csv';
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
   function jobPanel(j, d) {
     const rows = [...(d.jobLoad.get(j.id) || new Map()).values()];
     const still = (d.outstanding.get(j.id) || []).length;
@@ -1167,6 +1237,8 @@
       </div>
       ${dopOwed.rounds > 1 ? `<p class="muted small">${esc(dopOwed.note)}</p>` : ''}
 
+      ${jobCostPanel(j)}
+
       ${usedRows.length ? `<h4 class="grp">What this job used</h4>
       <p class="muted small">Everything off the shelf that did not come back on the truck. Used up is what a crew marked as spent, and it is the only part that becomes a cost. Still on site has not been checked in yet, so it is not counted against the job. Price each is the last price A&amp;M paid, off the master list.</p>
       ${priceSource()}
@@ -1251,6 +1323,10 @@
   }
 
   AM.after['#/jobs'] = function () {
+    $$('.jc-dl').forEach(b => b.onclick = () => {
+      const j = S.catalog.jobs.find(x => x.id === b.dataset.id);
+      if (j) jobCostCSV(j);
+    });
     $$('.jclose').forEach(b => b.onclick = async () => {
       const j = S.catalog.jobs.find(x => x.id === b.dataset.id);
       if (!j) return;
@@ -1387,6 +1463,51 @@
   /* Stock arriving. It adds, and it carries what was paid, which is where the
      last paid price on the shelf comes from and what the order screen prices
      the next order at. */
+  /* COUNT (Jen, 11 Dec): "Does he change on hand from 10 to 12 and hit
+     Arrived? ... I want to make sure nobody ends up adding stock twice or
+     reducing the amount that is there." Counting is its own button, it asks
+     only what is on the shelf, and it says what the numbers will become
+     before anything is saved. Stock pulled for a mob is not on the shelf, so
+     it is kept out of the count and added back on for the total. */
+  function countModal(id) {
+    const s = S.catalog.stock.find(x => String(x.id) === String(id));
+    if (!s) return;
+    const n = AM.derive().onHand.get(s.id);
+    const held = AM.heldOf ? AM.heldOf(s.id) : 0;
+    const shelf = n == null ? null : Math.round((n - held) * 10000) / 10000;
+    const u = q => AM.qtyLabel(s, q);
+    AM.modal(`
+      <h3>Count: ${esc(s.name)}</h3>
+      <p class="muted small">${esc(s.id)} · counted by the ${esc(AM.uomWord(s.uom, 1))}. Only for when you have stood at the shelf and counted it. A delivery goes in with Arrived instead.</p>
+      <p>The app shows <b>${shelf == null ? 'no count yet' : esc(u(shelf))}</b> on the shelf${held ? `, and <b>${esc(u(held))}</b> pulled for mobs on the shop floor (not on the shelf, do not count it)` : ''}.</p>
+      <label class="fld">How many are on the shelf right now<input id="cnN" type="number" inputmode="decimal" step="0.25" min="0" placeholder="what you counted"></label>
+      <p class="muted" id="cnEcho"></p>
+      <div class="row"><button class="btn big" id="cnGo" disabled>Save the count</button>
+      <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button></div>
+    `, el => {
+      const inp = $('#cnN', el), echo = $('#cnEcho', el), go = $('#cnGo', el);
+      const show = () => {
+        const v = parseFloat(inp.value);
+        if (!isFinite(v) || v < 0) { echo.textContent = ''; go.disabled = true; return; }
+        go.disabled = false;
+        const diff = shelf == null ? null : Math.round((v - shelf) * 10000) / 10000;
+        echo.innerHTML = `The shelf goes ${shelf == null ? 'to' : 'from ' + esc(u(shelf)) + ' to'} <b>${esc(u(v))}</b>` +
+          (held ? `, and the total to <b>${esc(u(v + held))}</b>` : '') + '.' +
+          (diff ? ` That is ${diff > 0 ? esc(u(diff)) + ' more' : esc(u(-diff)) + ' fewer'} than the app thought.` : '');
+      };
+      inp.oninput = show;
+      go.onclick = async () => {
+        const v = parseFloat(inp.value);
+        if (!isFinite(v) || v < 0) return;
+        await AM.record({ type: 'COUNT', itemId: s.id, qty: Math.round(v * 10000) / 10000, heldAtCount: held || 0, shelfBefore: shelf });
+        AM.closeModal();
+        AM.toast(`Counted: ${u(v)} on the shelf.`, 'ok');
+      };
+      setTimeout(() => inp.focus(), 60);
+    });
+  }
+  AM.countModal = countModal;
+
   function receiveModal(id, after) {
     const s = S.catalog.stock.find(x => String(x.id) === String(id));
     if (!s) return;
@@ -1396,7 +1517,8 @@
       <h3>${esc(s.name)}</h3>
       <p class="muted small">${esc(s.id)} · sold by the ${esc(AM.uomLabel(s, 1))} · ${n == null
         ? 'never counted' + (d.movedSince && d.movedSince.get(s.id) ? ', and ' + esc(AM.qtyLabel(s, d.movedSince.get(s.id))) + ' has gone out since' : '')
-        : esc(AM.qtyLabel(s, n)) + ' on the shelf now'}</p>
+        : esc(AM.qtyLabel(s, AM.shelfOf ? AM.shelfOf(s.id) : n)) + ' on the shelf now'}</p>
+      <p class="muted small">Type only how many came in. It is added to the shelf. Do not change the count as well.</p>
       <div class="grid2">
         <label class="fld">How many arrived<input id="rvQty" type="number" inputmode="decimal" step="0.25" placeholder="0"></label>
         <label class="fld">What each one cost<input id="rvCost" type="number" inputmode="decimal" step="0.01" value="${s.price != null ? s.price : ''}"></label>
@@ -1411,7 +1533,7 @@
         await AM.record({ type: 'RECEIVE', itemId: s.id, qty: q, unitCost: isFinite(c) ? c : undefined });
         if (isFinite(c)) { s.price = c; await AM.saveCatalog(); }
         AM.closeModal();
-        AM.toast(`${AM.qtyLabel(s, q)} on the shelf.`);
+        AM.toast(`${AM.qtyLabel(s, q)} added. The shelf now shows ${AM.qtyLabel(s, AM.shelfOf ? AM.shelfOf(s.id) : AM.derive().onHand.get(s.id))}.`);
         if (after) after();
         AM.render();
       };
@@ -2244,6 +2366,7 @@
     const a = AM.derive().unitAt.get(id);
     if (!a || a.where === 'shop') return 'In service';
     if (a.where === 'repair') return 'Out of service';
+    if (a.where === 'cleaning') return 'Needs cleaning';
     if (a.where === 'missing') return 'Lost';
     if (a.where === 'writeoff') return 'Written off';
     return 'In service';                     // out on a job is still in service
@@ -2261,6 +2384,7 @@
       const at = !a || a.where === 'shop' ? 'Shop'
         : a.where === 'job' ? ('On ' + jobLabel(a.jobId))
         : a.where === 'repair' ? 'Out of service'
+        : a.where === 'cleaning' ? 'Needs cleaning'
         : a.where === 'missing' ? 'Lost' : 'Written off';
       lines.push([u.id, u.name, u.group, u.unitNo || '', u.serial || '', u.model || '',
         whereNow(u.id), u.notes || '', at].map(csvCell).join(','));
@@ -3268,6 +3392,13 @@
       </div>
 
       <div class="panel">
+        <h2>Problems phones hit</h2>
+        <p class="muted">When a screen goes wrong on a phone, or the office is too busy to take a sync, it is written down here with who, when and which screen. Also what the waste log last did to each job's pickup task in JobTread.</p>
+        <button class="btn-ghost" id="hlLoad">Show the latest</button>
+        <div id="hlOut"></div>
+      </div>
+
+      <div class="panel">
         <h2>Everything the shop holds</h2>
         <p class="muted">Every machine and every material the app knows about.</p>
         ${AM.why('A&M’s own master spreadsheet and the material price list were built into the app, and the shop’s live list was filled from them. The two can drift apart when a new version of the app ships carrying something new, which is the only thing the last button below is for. It only ever adds what is missing, and it never touches a count, a minimum or anything anybody has written.', 'Where this list came from')}
@@ -3480,6 +3611,23 @@
   };
 
   AM.after['#/setup'] = function () {
+    const hl = $('#hlLoad');
+    if (hl) hl.onclick = async () => {
+      const out = $('#hlOut');
+      hl.disabled = true;
+      try {
+        const r = await fetch('/api/sync?health=1').then(x => x.json());
+        if (r.error) throw new Error(r.error);
+        const rows = (r.entries || []).slice(0, 60);
+        const picks = Object.entries(r.wastePickup || {}).sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, 20);
+        out.innerHTML = (rows.length ? `<table class="tbl"><thead><tr><th>When</th><th>What</th><th>Who</th><th>Detail</th></tr></thead><tbody>${rows.map(e =>
+          `<tr><td class="nowrap">${esc(fmtWhen(e.at))}</td><td>${e.kind === 'busy' ? 'Office busy, phone retried' : 'Screen problem'}</td><td>${esc(e.who || '')}</td>
+           <td class="small">${esc(e.route || '')} ${esc(e.message || '')}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nothing written down yet.</p>') +
+          (picks.length ? `<h4 class="grp">Waste pickup tasks</h4><table class="tbl"><tbody>${picks.map(([jid, p]) =>
+            `<tr><td>${esc(AM.jobLabel(jid))}</td><td>${esc(fmtWhen(p.at))}</td><td class="small">${p.error ? '<span class="bad-text">' + esc(p.error) + '</span>' : p.skipped ? esc(p.skipped) : esc((p.action || '') + (p.dispatcher ? ', ' + p.dispatcher + ' on it' : ', no dispatcher found'))}${p.emailed ? ', emailed' : ''}</td></tr>`).join('')}</tbody></table>` : '');
+      } catch (e) { out.innerHTML = `<p class="bad-text">${esc(e.message)}</p>`; }
+      hl.disabled = false;
+    };
     /* Sent here from the command centre's Shop PINs button: straight to the people. */
     if (/[?&]at=pins\b/.test(location.hash) && !AM.state.scrolledToPins) {
       AM.state.scrolledToPins = true;

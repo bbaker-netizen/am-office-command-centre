@@ -126,7 +126,7 @@ let m = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {
 assert.equal(m.body.result.protocolVersion, "2025-06-18"); assert.ok(m.body.result.capabilities.tools); assert.match(m.body.result.instructions, /as Dennis Vries/);
 assert.equal((await rpc("notifications/initialized")).status, 202);
 const tools = (await rpc("tools/list")).body.result.tools.map(x => x.name);
-assert.deepEqual(tools, ["who_am_i", "find_jobs", "get_job", "estimating_board", "take_estimate", "let_go_of_estimate", "my_day", "add_to_my_list", "list_inventory_items", "tick_off_my_list"]);
+assert.deepEqual(tools, ["who_am_i", "find_jobs", "get_job", "estimating_board", "take_estimate", "let_go_of_estimate", "my_day", "add_to_my_list", "list_inventory_items", "job_material_cost", "tick_off_my_list"]);
 ok("Claude starts a session and sees ten tools");
 
 const call = async (name, args) => { const x = (await rpc("tools/call", { name, arguments: args })).body.result; return { ...x, data: x.structuredContent }; };

@@ -283,6 +283,11 @@
         AM.toast(`${nameOf(r)} is out of service: ${at.note || 'no note'}`, 'bad');
         return;
       }
+      if (at && at.where === 'cleaning') {
+        AM.beep(false);
+        AM.toast(`${nameOf(r)} needs cleaning before it goes out. Mark it cleaned on Find first.`, 'bad');
+        return;
+      }
       if (at && at.where === 'writeoff') {
         AM.beep(false);
         AM.toast(`${nameOf(r)} was written off. Tell the office it has turned up.`, 'bad');
@@ -512,6 +517,63 @@
   }
   AM.repairModal = repairModal;
 
+  /* NEEDS CLEANING (Jen, 11 Dec 2026): "equipment that isn't broken but needs
+     cleaning and decontamination before it's used again. Its own button,
+     separate from broken, so the equipment is tagged out until it's been
+     cleaned." A note is optional: the reason is in the name. */
+  function cleaningModal(unitId, jobId, after) {
+    AM.modal(`
+      <h3>${esc(unitName(unitId))}</h3>
+      <p class="muted small">Not broken, but it needs cleaning and decontamination before it goes out again. It is tagged out and will not load onto a job until somebody marks it cleaned.</p>
+      <label class="fld">Anything to know (optional)<input id="clNote" placeholder="filters full, hoses dirty, came off a Type 3" autocomplete="off"></label>
+      <div class="row"><button class="btn big" id="clGo">Needs cleaning</button>
+      <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button></div>
+    `, el => {
+      $('#clGo', el).onclick = async () => {
+        await AM.record({ type: 'CLEAN_NEEDED', itemId: unitId, jobId: jobId || null, qty: 1, note: $('#clNote', el).value.trim() });
+        AM.closeModal();
+        AM.beep(true); AM.buzz();
+        AM.toast('Tagged out for cleaning. It will not load onto a job until it is marked cleaned.', 'warn');
+        if (after) after();
+      };
+    });
+  }
+  AM.cleaningModal = cleaningModal;
+
+  function cleanedModal(unitId, after) {
+    const at = AM.derive().unitAt.get(unitId) || {};
+    AM.modal(`
+      <h3>${esc(unitName(unitId))}</h3>
+      <p class="muted small">Tagged out for cleaning ${esc(fmtWhen(at.at))}${at.by ? ' by ' + esc(at.by) : ''}.${at.note ? ' ' + esc(at.note) : ''}</p>
+      <p>Has it been cleaned and decontaminated, and is it ready to go out?</p>
+      <div class="row"><button class="btn big" id="cdGo">Cleaned, back in service</button>
+      <button class="btn-ghost" onclick="AM.closeModal()">Not yet</button></div>
+    `, el => {
+      $('#cdGo', el).onclick = async () => {
+        await AM.record({ type: 'CLEANED', itemId: unitId, qty: 1 });
+        AM.closeModal();
+        AM.beep(true);
+        AM.toast('Cleaned. It is back in the shop and can go out again.', 'ok');
+        if (after) after();
+      };
+    });
+  }
+  AM.cleanedModal = cleanedModal;
+
+  /* A machine in the shop tapped on Find: broken, or just dirty. */
+  function tagOutModal(unitId, after) {
+    AM.modal(`
+      <h3>${esc(unitName(unitId))}</h3>
+      <p class="muted small">Take it out of service. Which is it?</p>
+      <button class="btn big" id="toBroken">Broken</button>
+      <button class="btn big alt" id="toClean">Needs cleaning</button>
+      <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button>
+    `, el => {
+      $('#toBroken', el).onclick = () => { AM.closeModal(); repairModal(unitId, null, after); };
+      $('#toClean', el).onclick = () => { AM.closeModal(); cleaningModal(unitId, null, after); };
+    });
+  }
+
   /* Cannot find it. The job settles here, because a job held open never made a
      machine turn up. It goes on the lost list with the last man who had it and
      where it was last seen, and somebody chases it. */
@@ -607,6 +669,7 @@
     const outCount = [...d.outstanding.values()].reduce((a, rows) => a + rows.length, 0);
     const onJobs = [...d.unitAt.values()].filter(x => x.where === 'job').length;
     const broken = [...d.unitAt.values()].filter(x => x.where === 'repair').length;
+    const dirty = [...d.unitAt.values()].filter(x => x.where === 'cleaning').length;
     const lostCount = d.lost.size;
 
     /* There was a "finish setting this up" card here, with JobTread,
@@ -682,6 +745,7 @@
           <div class="stat"><b>${outCount}</b><span>lines not back yet</span></div>
           <div class="stat"><b>${jobs.filter(j => (d.outstanding.get(j.id) || []).length).length}</b><span>jobs with gear out</span></div>
           ${broken ? `<a class="stat warn tap" href="#/find?f=__repair"><b>${broken}</b><span>out of service</span></a>` : ''}
+          ${dirty ? `<a class="stat warn tap" href="#/find?f=__cleaning"><b>${dirty}</b><span>need cleaning</span></a>` : ''}
           ${lostCount ? `<a class="stat bad tap" href="#/find?f=__missing"><b>${lostCount}</b><span>lost</span></a>` : ''}
         </div>
         ${(() => {
@@ -927,10 +991,14 @@
 
       <div class="panel">
         <h2>Waste off this job</h2>
-        <p class="muted small">One load at a time. Asbestos and clean demolition are logged apart, because they go to different places at different money.</p>
+        <p class="muted small">One load at a time. Asbestos and clean demolition are logged apart, because they go to different places at different money. Heavy means waterlogged or soaked: the pickup needs extra help.</p>
         <div class="waste-kind">
           <button class="chip on" id="wAsb" data-s="asbestos">Asbestos</button>
           <button class="chip" id="wCln" data-s="clean">Clean demo</button>
+        </div>
+        <div class="waste-kind">
+          <button class="chip on" id="wNorm" data-w="normal">Normal</button>
+          <button class="chip" id="wHeavy" data-w="heavy">Heavy (wet)</button>
         </div>
         <div class="waste-row">
           <label>Bags back<input type="number" id="wBags" inputmode="numeric" min="0" step="1" placeholder="0"></label>
@@ -938,6 +1006,7 @@
           <button class="btn" id="wSave">Log it</button>
         </div>
         <div class="muted small">
+          ${(w.asbestos && w.asbestos.heavy) || (w.clean && w.clean.heavy) ? '<strong class="warn-text">Heavy load on this job. Dispatch is told the pickup needs extra help.</strong><br>' : ''}
           Asbestos so far: ${w.asbestos ? w.asbestos.bags : w.bags} bags${(w.asbestos ? w.asbestos.bags : w.bags) ? ` · about ${Math.round((w.asbestos ? w.asbestos.bags : w.bags) / bagsPerBin * 100)}% of a bin` : ''}${(w.asbestos ? w.asbestos.trailers : w.trailers) ? ` · ${qty(w.asbestos ? w.asbestos.trailers : w.trailers)} trailer loads` : ''}<br>
           Clean demo so far: ${w.clean ? w.clean.bags : 0} bags${w.clean && w.clean.trailers ? ` · ${qty(w.clean.trailers)} trailer loads` : ''}
         </div>
@@ -946,13 +1015,14 @@
              total on its own gives a man no way to tell whether the one he
              just entered went on, so he enters it again or decides it did
              not work. The list is the receipt. */
-          const loads = S.events.filter(e => e.type === 'WASTE' && e.jobId === jobId).slice(-8).reverse();
+          const loads = ((w.loads) || []).slice().reverse();
           if (!loads.length) return '';
           return `<div class="waste-log">
             <div class="waste-log-head">Loads logged on this job</div>
             ${loads.map(e => `<div class="waste-log-row">
-              <span>${e.bags ? esc(qty(e.bags)) + ' bags' : ''}${e.bags && e.trailers ? ' · ' : ''}${e.trailers ? esc(qty(e.trailers)) + ' trailer loads' : ''}</span>
-              <span class="muted small">${e.stream === 'clean' ? 'clean demo' : 'asbestos'} · ${esc(fmtWhen(e.at))}${e.by ? ' · ' + esc(e.by) : ''}</span>
+              <span>${e.bags ? esc(qty(e.bags)) + ' bags' : ''}${e.bags && e.trailers ? ' · ' : ''}${e.trailers ? esc(qty(e.trailers)) + ' trailer loads' : ''}${e.weight === 'heavy' ? ' · <strong>heavy</strong>' : ''}</span>
+              <span class="muted small">${e.stream === 'clean' ? 'clean demo' : 'asbestos'} · ${esc(fmtWhen(e.at))}${e.by ? ' · ' + esc(e.by) : ''}${e.edits && e.edits.length ? ' · changed by ' + esc(e.edits[e.edits.length - 1].by || 'someone') : ''}</span>
+              <button class="btn-ghost w-edit" data-w="${esc(e.id)}">Edit</button>
             </div>`).join('')}
           </div>`;
         })()}
@@ -1143,6 +1213,7 @@
         <div class="ret-actions">
           <button class="inc" data-id="${esc(r.id)}" data-f="1" data-job="${esc(jobId)}">Back</button>
           <button class="inc broke" data-id="${esc(r.id)}" data-f="repair" data-job="${esc(jobId)}">Broken</button>
+          <button class="inc dirty" data-id="${esc(r.id)}" data-f="clean" data-job="${esc(jobId)}">Needs cleaning</button>
           <button class="inc missing" data-id="${esc(r.id)}" data-f="missing" data-job="${esc(jobId)}">Cannot find it</button>
         </div>
       </div>`;
@@ -1509,6 +1580,7 @@
         /* It came off the site, so the job's line settles. It just does not go
            back on the shelf, because it is broken. */
         if (f === 'repair') { repairModal(id, job); return; }
+        if (f === 'clean') { cleaningModal(id, job); return; }
         if (f === 'missing') { lostModal(id, job); return; }
         /* Used is not lost. A box of coveralls that went out and did not come
            back was worn, and the job should wear the cost rather than the shop
@@ -1610,6 +1682,64 @@
       kind.forEach(x => x.classList.toggle('on', x === b));
     });
 
+    /* Normal or heavy (Jen, 11 Dec). Starts on normal every time the screen
+       opens, so a heavy load is always a choice somebody made. */
+    let weight = 'normal';
+    const wkind = [$('#wNorm'), $('#wHeavy')].filter(Boolean);
+    wkind.forEach(b => b.onclick = () => {
+      weight = b.dataset.w;
+      wkind.forEach(x => x.classList.toggle('on', x === b));
+    });
+
+    /* Edit a load (Jen, 11 Dec): a bag logged as asbestos that was clean demo,
+       the other way round, the wrong count, or normal and heavy mixed up.
+       Recorded as an edit with who and when, so the history still shows what
+       was first entered. */
+    $$('.w-edit').forEach(b => b.onclick = () => {
+      const w = AM.calc.wasteOf(S.events, jobId);
+      const l = w.loads.find(x => x.id === b.dataset.w);
+      if (!l) return;
+      AM.modal(`
+        <h3>Change this load</h3>
+        <p class="muted small">Logged ${esc(fmtWhen(l.at))}${l.by ? ' by ' + esc(l.by) : ''}.</p>
+        <div class="waste-kind">
+          <button class="chip ${l.stream === 'asbestos' ? 'on' : ''}" data-s="asbestos">Asbestos</button>
+          <button class="chip ${l.stream === 'clean' ? 'on' : ''}" data-s="clean">Clean demo</button>
+        </div>
+        <div class="waste-kind">
+          <button class="chip ${l.weight === 'normal' ? 'on' : ''}" data-ww="normal">Normal</button>
+          <button class="chip ${l.weight === 'heavy' ? 'on' : ''}" data-ww="heavy">Heavy (wet)</button>
+        </div>
+        <div class="grid2">
+          <label class="fld">Bags<input id="weBags" type="number" inputmode="numeric" min="0" step="1" value="${esc(l.bags)}"></label>
+          <label class="fld">Trailer loads<input id="weTrl" type="number" inputmode="decimal" min="0" step="0.25" value="${esc(l.trailers)}"></label>
+        </div>
+        <div class="row"><button class="btn big" id="weGo">Save the change</button>
+          <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button></div>
+        <button class="btn-ghost wide" id="weDel">This load was logged by mistake, take it off</button>
+      `, el => {
+        let st = l.stream, wt = l.weight;
+        const sc = $$('[data-s]', el), wc = $$('[data-ww]', el);
+        sc.forEach(c => c.onclick = () => { st = c.dataset.s; sc.forEach(x => x.classList.toggle('on', x === c)); });
+        wc.forEach(c => c.onclick = () => { wt = c.dataset.ww; wc.forEach(x => x.classList.toggle('on', x === c)); });
+        $('#weGo', el).onclick = async () => {
+          const bags = parseFloat($('#weBags', el).value) || 0;
+          const trailers = parseFloat($('#weTrl', el).value) || 0;
+          if (!bags && !trailers) { AM.toast('A load needs bags or trailer loads. To take it off, use the button below.', 'warn'); return; }
+          if (bags === l.bags && trailers === l.trailers && st === l.stream && wt === l.weight) { AM.closeModal(); return; }
+          await AM.record({ type: 'WASTE_EDIT', wasteId: l.id, jobId, bags, trailers, stream: st, weight: wt });
+          AM.closeModal();
+          AM.toast('Load changed. Dispatch gets the new numbers.');
+        };
+        $('#weDel', el).onclick = async () => {
+          if (!confirm('Take this load off the job?')) return;
+          await AM.record({ type: 'WASTE_EDIT', wasteId: l.id, jobId, remove: true });
+          AM.closeModal();
+          AM.toast('Load taken off. Dispatch gets the new numbers.');
+        };
+      });
+    });
+
     const ws = $('#wSave');
     if (ws) ws.onclick = async () => {
       const bagEl = $('#wBags'), trlEl = $('#wTrl');
@@ -1619,9 +1749,9 @@
       // Emptied before the record, so the redraw that follows does not put the
       // last load back into the boxes and invite it being logged twice.
       AM.clearTyped(bagEl); AM.clearTyped(trlEl);
-      await AM.record({ type: 'WASTE', jobId, bags, trailers, stream });
-      AM.toast((stream === 'clean' ? 'Clean demo' : 'Asbestos') + ' logged: ' +
-        [bags ? bags + ' bags' : '', trailers ? qty(trailers) + ' trailer loads' : ''].filter(Boolean).join(', '));
+      await AM.record({ type: 'WASTE', jobId, bags, trailers, stream, weight });
+      AM.toast((stream === 'clean' ? 'Clean demo' : 'Asbestos') + (weight === 'heavy' ? ', heavy,' : '') + ' logged: ' +
+        [bags ? bags + ' bags' : '', trailers ? qty(trailers) + ' trailer loads' : ''].filter(Boolean).join(', ') + '. Dispatch is told.');
     };
   };
 
@@ -1804,6 +1934,7 @@
           <button class="chip" data-q="__job">On jobs</button>
           <button class="chip" data-q="__shop">In the shop</button>
           <button class="chip" data-q="__repair">Out of service</button>
+          <button class="chip" data-q="__cleaning">Needs cleaning</button>
           <button class="chip" data-q="__missing">Lost</button>
           <button class="chip" data-q="__dop">Needs a certificate</button>
         </div>
@@ -1822,6 +1953,7 @@
       if (t === '__job') list = list.filter(u => (d.unitAt.get(u.id) || {}).where === 'job');
       else if (t === '__shop') list = list.filter(u => !d.unitAt.has(u.id) || d.unitAt.get(u.id).where === 'shop');
       else if (t === '__repair') list = list.filter(u => (d.unitAt.get(u.id) || {}).where === 'repair');
+      else if (t === '__cleaning') list = list.filter(u => (d.unitAt.get(u.id) || {}).where === 'cleaning');
       else if (t === '__missing') list = list.filter(u => (d.unitAt.get(u.id) || {}).where === 'missing');
       else if (t === '__dop') list = list.filter(u => u.dop && dopState(u.id).state !== 'ok');
       else if (t) list = list.filter(u =>
@@ -1834,7 +1966,7 @@
       const band = u => {
         const a = d.unitAt.get(u.id);
         if (a && a.where === 'missing') return 0;
-        if (a && a.where === 'repair') return 1;
+        if (a && (a.where === 'repair' || a.where === 'cleaning')) return 1;
         if (a && a.where === 'job') return 2;
         return 3;
       };
@@ -1857,12 +1989,17 @@
          open, because folding away four results somebody just searched for is
          its own kind of unhelpful. */
       const stockRow = s => {
-        const n = d.onHand.get(s.id);
+        /* On the shelf means on the shelf (Jen, 11 Dec): pulled and ready for a
+           mob is on the shop floor, not here, so it is taken off and said. */
+        const held = AM.heldOf ? AM.heldOf(s.id) : 0;
+        const n0 = d.onHand.get(s.id);
+        const n = n0 == null ? null : Math.round((n0 - held) * 10000) / 10000;
         const lowFlag = s.min != null && n != null && n <= s.min;
         return `<div class="find-row"><div><strong>${esc(s.name)}</strong> <span class="line-id">${esc(s.id)}</span>
           <div class="muted small">${esc(s.group)}${s.shelf ? ' · ' + esc(s.shelf) : ''}</div></div>
           <div class="find-where ${lowFlag ? 'bad' : ''}">${n == null ? '<span class="muted">not counted</span>' : esc(AM.qtyLabel(s, n))}
           ${n == null && d.movedSince.get(s.id) ? `<div class="muted small">${esc(AM.qtyLabel(s, d.movedSince.get(s.id)))} gone out since</div>` : ''}
+          ${held ? `<div class="muted small">${esc(AM.qtyLabel(s, held))} more pulled for mobs</div>` : ''}
           ${lowFlag ? '<div class="muted small">running low</div>' : ''}</div></div>`;
       };
 
@@ -1882,6 +2019,7 @@
               : a.where === 'missing' ? 'LOST'
               : a.where === 'writeoff' ? 'WRITTEN OFF'
               : a.where === 'repair' ? 'OUT OF SERVICE'
+              : a.where === 'cleaning' ? 'NEEDS CLEANING'
               /* The job by its name, and said as a sentence. "INV-20260902-W58"
                  is not an answer to "where is it", and it was what this column
                  printed whenever the job record had gone missing. */
@@ -1890,7 +2028,7 @@
             return `<div class="find-row tap" data-unit="${esc(u.id)}">
               <div><strong>${esc(u.name)} ${esc(u.unitNo || '')}</strong> <span class="line-id">${esc(u.id)}</span>
                 <div class="muted small">${esc(u.model || u.group)}${u.serial ? ' · ' + esc(u.serial) : ''}</div>
-                ${a && (a.where === 'repair' || a.where === 'missing') && a.note ? `<div class="fault">${esc(a.note)}</div>` : ''}</div>
+                ${a && (a.where === 'repair' || a.where === 'missing' || a.where === 'cleaning') && a.note ? `<div class="fault">${esc(a.note)}</div>` : ''}</div>
               <div class="find-where ${a && a.where !== 'shop' && a.where !== 'job' ? 'bad' : ''}">${esc(where)}
                 ${a ? `<div class="muted small">${esc(fmtWhen(a.at))}${a.by ? ' · ' + esc(a.by) : ''}</div>` : ''}
                 ${ds && ds.state !== 'ok' ? `<div class="cert ${ds.state}">${esc(ds.label)}</div>` : ''}
@@ -1908,11 +2046,12 @@
         const at = AM.derive().unitAt.get(id);
         const redraw = () => AM.after['#/find']();
         if (at && at.where === 'repair') fixedModal(id, redraw);
+        else if (at && at.where === 'cleaning') cleanedModal(id, redraw);
         else if (at && at.where === 'missing') foundModal(id, redraw);
         else if (at && at.where === 'writeoff') AM.toast('Written off. The office takes it off the fleet.', 'warn');
         else if (at && at.where === 'job') {
           AM.toast('Signed out to ' + jobLabel(at.jobId) + '. Pull it in on tear down.', 'warn');
-        } else repairModal(id, null, redraw);
+        } else tagOutModal(id, redraw);
       });
     };
 
@@ -2120,6 +2259,17 @@
           <button class="btn" id="ssScan">Scan more</button>
         </div>
         ${hint ? `<button class="hint" id="ssWhy">A job this shape usually takes ${esc(hint)}. <span class="hint-more">why</span></button>` : ''}
+        ${(() => {
+          /* Jen, 11 Dec: when the pull list would not open, the crew came here
+             instead. A job with a pull list still waiting says so on the load,
+             with a way straight into it. */
+          if (session.mode !== 'out' || !job.mobSheet || !(job.mobSheet.lines || []).length || !AM.pullProgress) return '';
+          const p = AM.pullProgress(job);
+          if (p.sent) return '';
+          return `<a class="pull-link ${p.waiting ? 'red' : 'ready'}" href="#/pull?job=${encodeURIComponent(job.id)}">
+            <strong>This job has a pull list: ${p.waiting ? `${p.waiting} of ${p.total} waiting` : 'all pulled, ready to send'}</strong>
+            <span>Open the pull list</span></a>`;
+        })()}
         ${(() => {
           /* What the estimator priced, as a list to load against. It ticks
              itself off as things are scanned, and it never blocks anything:
