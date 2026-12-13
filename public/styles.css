@@ -979,3 +979,10 @@ button, .btn, .btn-ghost, .btn-alt, [role="button"] { -webkit-tap-highlight-colo
   .rc-tbl select, .rc-tbl .rc-new input, .rc-tbl .rc-new select { width: 100%; max-width: 100%; font-size: 16px; padding: 8px; }
   .rc-tbl input.cell { width: 100%; font-size: 16px; padding: 8px; }
 }
+
+/* Materials explainer (Jen, 11 Dec): a single shaded box, no border. */
+.callout { background: rgba(50, 157, 187, 0.08); border-radius: 8px; padding: 10px 14px; margin: 8px 0 12px; }
+.callout p { margin: 4px 0; }
+.inc.dirty { border-color: #c9a227; color: #7a5d00; }
+.jc-tbl td.n, .jc-tbl th.n { text-align: right; }
+.jc-flag { background: rgba(201, 162, 39, 0.12); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }

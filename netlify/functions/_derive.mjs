@@ -60,7 +60,7 @@ export function deriveShop(catalog, eventsIn) {
         break;
       }
       case "RECEIVE": add(e.itemId, e.qty || 0); if (e.unitCost) received.set(e.itemId, e.unitCost); break;
-      case "COUNT": onHand.set(e.itemId, e.qty || 0); break;
+      case "COUNT": onHand.set(e.itemId, (e.qty || 0) + (Number(e.heldAtCount) || 0)); break;
       case "ADJUST": add(e.itemId, e.qty || 0); break;
       case "MISSING":
         if (isUnit) {
@@ -80,6 +80,12 @@ export function deriveShop(catalog, eventsIn) {
       case "REPAIR":
         if (isUnit) { settleUnit(e, e.qty || 1); unitAt.set(e.itemId, { where: "repair", jobId: null, at: e.at, by: e.by }); }
         else if (e.jobId) { const l = line(e.jobId, e.itemId); l.back += e.qty || 1; l.lastAt = e.at; }
+        break;
+      case "CLEAN_NEEDED":
+        if (isUnit) { settleUnit(e, 1); unitAt.set(e.itemId, { where: "cleaning", jobId: null, at: e.at, by: e.by }); }
+        break;
+      case "CLEANED":
+        if (isUnit && (unitAt.get(e.itemId) || {}).where === "cleaning") unitAt.set(e.itemId, { where: "shop", jobId: null, at: e.at, by: e.by });
         break;
       case "FIXED":
         if (isUnit) unitAt.set(e.itemId, { where: "shop", jobId: null, at: e.at, by: e.by });

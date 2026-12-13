@@ -24,6 +24,21 @@ import { authGate, stripSecrets, mergeSecrets, writeAuthIndex, requireOffice } f
 import { withLock } from "./_lock.mjs";
 import { mailStockChecks } from "./_stockalert.mjs";
 import { sendEmail } from "./mail.mjs";
+import { wastePickup } from "./_wastepickup.mjs";
+import { paveWith } from "./_mobsync.mjs";
+
+/* Kept short and newest first: when the shop was busy, and what a phone's
+   screen said went wrong. Read by the office (GET ?health=1) and by whoever
+   looks after the app, so "did a lot of people matching overload it?" has an
+   answer next time instead of a guess. */
+async function noteHealth(s, entry) {
+  try {
+    const doc = (await s.get("shop-health", { type: "json" })) || { entries: [] };
+    doc.entries.unshift({ at: new Date().toISOString(), ...entry });
+    doc.entries = doc.entries.slice(0, 400);
+    await s.setJSON("shop-health", doc);
+  } catch (e) {}
+}
 
 const STORE = "am-inventory";
 const CATALOG = "catalog";
@@ -103,6 +118,22 @@ export default async (req) => {
   if (denied) return denied;
   const url = new URL(req.url);
 
+  /* A phone's screen went wrong: kept so it can be looked into. Small, no
+     personal detail beyond who was signed in. */
+  if (req.method === "POST" && url.searchParams.get("report") === "1") {
+    let b = {}; try { b = await req.json(); } catch (e) {}
+    const clip = (v, n) => String(v == null ? "" : v).slice(0, n);
+    await noteHealth(s, { kind: "screen", who: req.amUser ? req.amUser.name : "", route: clip(b.route, 120),
+      message: clip(b.message, 400), where: clip(b.where, 400), app: clip(b.app, 40), device: clip(b.device, 120) });
+    return json({ ok: true });
+  }
+  if (req.method === "GET" && url.searchParams.get("health") === "1") {
+    if (!req.amUser || !req.amUser.office) return json({ error: "Only the office can read this." }, 403);
+    const doc = (await s.get("shop-health", { type: "json" })) || { entries: [] };
+    const pick = (await s.get("waste-pickup", { type: "json" })) || {};
+    return json({ entries: doc.entries, wastePickup: pick });
+  }
+
   // ------------------------------------------------------------------ pull
   if (req.method === "GET") {
     const since = url.searchParams.get("since") || "";
@@ -164,11 +195,12 @@ export default async (req) => {
        not a second movement. Ids are made on the phone precisely so this is
        free, but the check has to look across every month, not only the one
        being written, or a retry that crosses a month boundary is counted twice. */
+    /* Read side by side, not one after another: this runs while every other
+       phone waits for the lock, so the shorter it is held the fewer phones
+       are told "busy" when a whole crew is scanning at once. */
     const stored = new Set();
-    for (const m of months) {
-      const doc = await readMonth(s, m);
-      for (const e of doc.events) stored.add(e.id);
-    }
+    const monthDocs = await Promise.all([...months].map(m => readMonth(s, m)));
+    for (const doc of monthDocs) for (const e of doc.events) stored.add(e.id);
 
     for (const [k, list] of byMonth) {
       const doc = await readMonth(s, k);
@@ -204,6 +236,7 @@ export default async (req) => {
       });
     } catch (e) {
       /* Nothing was stored, so the phone keeps its queue and tries again. */
+      await noteHealth(s, { kind: "busy", who: by, events: incoming.length, message: e.message || "" });
       return json({ error: "busy", message: e.message || "The office is busy. Trying again shortly." }, 503);
     }
     const { accepted, duplicates, seq } = out;
@@ -214,6 +247,18 @@ export default async (req) => {
     const checks = incoming.filter(e => e && fresh.has(e.id) && e.type === "STOCK_CHECK")
       .map(e => ({ ...e, ...(by ? { sentBy: by } : {}) }));
     if (checks.length) await mailStockChecks(s, checks, sendEmail);
+
+    /* A load of waste logged or changed (Jen, 11 Dec): fill in the job's
+       garbage pickup task in JobTread and tell dispatch. Never holds up the
+       phone: a JobTread problem is caught, logged and emailed. */
+    const waste = incoming.filter(e => e && fresh.has(e.id) && (e.type === "WASTE" || e.type === "WASTE_EDIT"))
+      .map(e => ({ ...e, ...(by && !e.by ? { by } : {}) }));
+    if (waste.length) {
+      try {
+        const k = (await s.get("jobtread-key", { type: "json" })) || {};
+        await wastePickup(s, waste, { pave: k.grantKey ? paveWith(k.grantKey) : null, organizationId: k.organizationId, send: sendEmail });
+      } catch (e) { console.log("waste pickup failed:", e && e.message); }
+    }
 
     return json({
       accepted, duplicates,

@@ -27,6 +27,7 @@ import { pickTask, readInBatches } from "./_crew.mjs";
 import { CLAIM_TASK, CLAIM_TASK_RE, claimsFromTasks, membershipFor, decide, cleanClaimBody, claimText, releaseText } from "./_claims.mjs";
 import { closeoutCheck } from "./_closeout.mjs";
 import { SWEEP_KEY as ENCIRCLE_SWEEP } from "./_encircle.mjs";
+import "../../public/jobcalc.js";
 
 const STORE = "am-inventory";
 const PAVE = "https://api.jobtread.com/pave";
@@ -50,7 +51,8 @@ const ACCESS = {
   billing: u => sees(u, "office", "field", "money"),
   encircle: u => sees(u, "office", "field"),
   closeout: u => sees(u, "office", "field"),
-  claims: u => sees(u, "office", "field")
+  claims: u => sees(u, "office", "field"),
+  jobcost: u => sees(u, "office", "field", "money")
 };
 const TTL = { claims: 45000, jobs: 120000, money: 300000, inventory: 60000, items: 60000, buying: 300000, people: 3600000, billing: 1800000, field: 300000 };
 
@@ -254,11 +256,38 @@ async function readItems(s) {
   for (const m of [...idx.months].sort()) { const doc = await s.get(m, { type: "json" }); if (doc && Array.isArray(doc.events)) events.push(...doc.events); }
   const d = deriveShop(catalog, events);
   const jobName = new Map((catalog.jobs || []).map(j => [j.id, (j.jobtreadNumber || j.number || "") + (j.name ? " " + j.name : "")]));
-  const whereNow = id => { const a = d.unitAt.get(id); if (!a || a.where === "shop") return "Shop"; if (a.where === "job") return "Out on " + (jobName.get(a.jobId) || "a job").trim(); return { repair: "Out for repair", missing: "Missing", writeoff: "Written off" }[a.where] || a.where; };
+  const whereNow = id => { const a = d.unitAt.get(id); if (!a || a.where === "shop") return "Shop"; if (a.where === "job") return "Out on " + (jobName.get(a.jobId) || "a job").trim(); return { repair: "Out for repair", cleaning: "Needs cleaning", missing: "Missing", writeoff: "Written off" }[a.where] || a.where; };
   return {
     materials: (catalog.stock || []).map(x => ({ tag: x.id, name: x.name || "", group: x.group || "", unit: UNIT_WORDS[String(x.uom || "").toUpperCase()] || String(x.uom || "each").toLowerCase(), unitCode: String(x.uom || "EA").toUpperCase(),
       inOne: x.packSize || null, onHand: d.onHand.has(x.id) ? d.onHand.get(x.id) : null, min: x.min ?? null, max: x.max ?? null, shelf: x.shelf || "" })),
     equipment: (catalog.units || []).map(u => ({ tag: u.id, name: u.name || "", group: u.group || "", unitNumber: u.unitNo || "", serial: u.serial || "", model: u.model || "", status: u.status || "Active", where: whereNow(u.id) }))
+  };
+}
+
+/* ------------------------------------------------- shop material cost
+   Jen, 11 Dec 2026: "If the app can't write to JobTread, a per-job report our
+   job costing skill can read is enough." The same arithmetic as the Jobs
+   screen in the shop app (public/jobcalc.js): issued at the cost it went out
+   at, returned at that same cost, net used per budget line, final once the
+   demob is finalized. Read only. Nothing here writes to JobTread or
+   QuickBooks: shop stock was paid for when it was bought, so pushing it as a
+   bill would count it twice. */
+async function readJobCost(s, q) {
+  const t = String(q || "").trim().toLowerCase();
+  if (!t) { const e = new Error("Say which job: its JobTread job number, like 26-20105."); e.status = 400; throw e; }
+  const catalog = (await s.get("catalog", { type: "json" })) || {};
+  const job = (catalog.jobs || []).find(j => [j.jobtreadId, j.number, j.id].some(v => v && String(v).trim().toLowerCase() === t));
+  if (!job) { const e = new Error("The shop app has no job " + q + ". Jobs come across from JobTread once they reach Estimate Awarded."); e.status = 404; throw e; }
+  const idx = (await s.get("ev-index", { type: "json" })) || { months: [] };
+  const docs = await Promise.all((idx.months || []).map(m => s.get(m, { type: "json" })));
+  const events = docs.flatMap(d => (d && d.events) || []);
+  const c = globalThis.AMJobCalc.jobCost(catalog, events, job.id);
+  const w = globalThis.AMJobCalc.wasteOf(events, job.id);
+  return {
+    job: { number: job.number || "", name: job.name || "", jobtreadId: job.jobtreadId || null, address: job.address || "" },
+    ...c,
+    waste: { asbestos: w.totals.asbestos, clean: w.totals.clean },
+    note: "Canadian dollars before GST. Shop stock, already paid for: budget comparison only, never a bill."
   };
 }
 
@@ -652,6 +681,10 @@ export default async (req) => {
     if (part === "money") return json(await withCash(s, await cached(s, "money", () => readMoney(), fresh)));
     if (part === "inventory") return json(await cached(s, "inventory", () => readInventory(s), fresh));
     if (part === "items") return json(await cached(s, "items", () => readItems(s), fresh));
+    if (part === "jobcost") {
+      try { return json(await readJobCost(s, url.searchParams.get("job"))); }
+      catch (e) { return json({ error: "jobcost", message: e.message }, e.status || 500); }
+    }
     if (part === "buying") return json(await cached(s, "buying", () => readBuying(s), fresh));
     if (part === "people") return json(await cached(s, "people", () => readPeople(s), fresh));
     if (part === "crew") return json(await readCrew(s, url.searchParams.get("ids")));

@@ -168,6 +168,7 @@ function toolsFor() {
     { name: "my_day", title: "My day", description: "This person's own assistant: their hit list, the latest check-in, emails that need them (sender, subject, what to do) and today's meetings.", inputSchema: { type: "object", properties: {} }, annotations: ro },
     { name: "add_to_my_list", title: "Add to my list", description: "Put a line on this person's hit list in My day.", inputSchema: { type: "object", properties: { text: str("What to do, short"), due: str("YYYY-MM-DD, optional"), who: str("Person or company it is about, optional") }, required: ["text"] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
     { name: "list_inventory_items", title: "List inventory items", description: "Every item in A&M's shop inventory app, read only. Materials (shelf stock: PPE, poly, tape, chemicals, filters and the like) come with their tag, name, group, the unit one scan takes (each, box, roll, case, pair, jug), how many are in one, the count on hand, minimum and maximum. Equipment (scanned machines: air movers, dehumidifiers, negative air machines, vacuums, tools) comes with tag, name, group, unit number, serial, make and model, status and where it is now. Use the exact names and units when building mobilization sheets or orders.", inputSchema: { type: "object", properties: { kind: { type: "string", enum: ["materials", "equipment", "both"], description: "Which list. Default both." }, search: str("Optional words to narrow it down, for example gloves, DEH or Negative Air. Every word must match."), group: str("Optional group name, for example PPE - gloves or Air Movers") } }, annotations: ro },
+    { name: "job_material_cost", title: "Job shop material cost", description: "Shop material costed to one job from the inventory app, read only (Jen, Dec 2026). For each item and each JobTread budget line: issued (at the cost it went out at), returned (credited at the same cost) and net used, in Canadian dollars before GST. Says whether it is final (checked in at teardown, with the date and who) or not final (so far, for a progress bill). Flags items with no cost loaded and items not matched to a budget line. Shop stock was already paid for, so this is for comparing used against budget, never a bill to enter.", inputSchema: { type: "object", properties: { job: str("The JobTread job number, like 26-20105") }, required: ["job"] }, annotations: ro },
     { name: "tick_off_my_list", title: "Tick off my list", description: "Mark a line on this person's hit list as done, by its id from my_day.", inputSchema: { type: "object", properties: { item_id: str("The id from my_day") }, required: ["item_id"] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
   ];
 }
@@ -235,6 +236,9 @@ async function runTool(name, args, tok, me) {
   if (name === "tick_off_my_list") {
     await asPerson(assistantHandler, tok, "/api/assistant", { action: "tick", id: String(A.item_id || "") });
     return { ticked: A.item_id };
+  }
+  if (name === "job_material_cost") {
+    return await asPerson(commandHandler, tok, "/api/command?part=jobcost&job=" + encodeURIComponent(String(A.job || "")));
   }
   if (name === "list_inventory_items") {
     const d = await asPerson(commandHandler, tok, "/api/command?part=items");
