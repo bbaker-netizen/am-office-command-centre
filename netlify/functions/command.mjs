@@ -282,7 +282,7 @@ async function readJobCost(s, q) {
   const docs = await Promise.all((idx.months || []).map(m => s.get(m, { type: "json" })));
   const events = docs.flatMap(d => (d && d.events) || []);
   const c = globalThis.AMJobCalc.jobCost(catalog, events, job.id);
-  const w = globalThis.AMJobCalc.wasteOf(events, job.id);
+  const w = globalThis.AMJobCalc.wasteOf(events, job.id, catalog);
   return {
     job: { number: job.number || "", name: job.name || "", jobtreadId: job.jobtreadId || null, address: job.address || "" },
     ...c,

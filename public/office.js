@@ -429,9 +429,16 @@
       case 'REQUEST_FILLED': return `pulled a request`;
       case 'DEMOB': return `finished the demob on ${jobLabel(e.jobId)}`;
       case 'PREMOB_OVERRIDE': return `mobilized ${jobLabel(e.jobId)} without the pre-mobilization list: ${e.note || ''}`;
+      case 'VOID': return `took out an entry entered by mistake${e.reason ? ': ' + e.reason : ''}`;
+      case 'UNVOID': return `put back an entry that had been taken out`;
+      case 'WASTE_NONE': return `said no waste came off ${jobLabel(e.jobId)}`;
+      case 'TOOL_SHORT': return `finished ${jobLabel(e.jobId)} with tools not back: ${(e.items || []).map(x => qty(x.qty) + ' ' + nm(x.itemId)).join(', ')}`;
+      case 'PULL': return `pulled ${qty(e.sheetQty != null ? e.sheetQty : e.qty)} ${nm(e.itemId) || e.line || ''} for ${jobLabel(e.jobId)}`;
       default: return e.type;
     }
   }
+
+  AM.describeEvent = describe;
 
   /* --------------------------------------------------------------- shelf --- */
 
@@ -450,6 +457,7 @@
           <p><strong>Three numbers on every line.</strong> <b>On the shelf</b> is what you can count right now. <b>Pulled for mobs</b> is pulled and ready, sitting on the shop floor for a mob that has not gone out. <b>Total</b> is the two added together.</p>
           <p><strong>Two buttons, never both for the same delivery.</strong> <b>Count</b> is for when you have stood at the shelf and counted it: type what is on the shelf and it replaces the number. <b>Arrived</b> is for a delivery: type only how many came in and it adds them. Example: the shelf shows 10 rolls and 2 more come in. Press Arrived and type 2. The shelf then shows 12. Do not also count it to 12, or it is added twice.</p>
         </div>
+        ${boxPairsPanel(d)}
         ${AM.why('The difference between what was bought and what is on the shelf is what tells you whether anything is walking, which is why a delivery is added with Arrived rather than typed over the count. The minimum is meant to be moved: buffer it when it is busy, tighten it when it is slow.')}
         ${priceSource()}
 
@@ -593,7 +601,90 @@
     AM.toast('Downloaded. Open it in Excel.');
   }
 
+  /* BOX AND SINGLE ON ONE COUNT (Jen, 14 Dec)
+     "Each tape has one count. The box sticker and the single roll sticker are
+     only there to make picking faster." The app has done this since 3 Dec,
+     but only for a box that has been told which single it opens into. This
+     lists the pairs that are linked, and the box and single lines that look
+     like a pair and are not, with one button to link them. */
+  function pairWords(t) {
+    return new Set(String(t || '').toLowerCase().replace(/(\d+)\s*"/g, '$1in').replace(/[^a-z0-9 ]+/g, ' ')
+      .split(/\s+/).filter(w => w && !/^(box|bx|case|cs|pack|pk|pkg|each|ea|per|of|from|the|single|singles|roll|rolls|\d+box|\d+)$/.test(w)));
+  }
+  function suggestPairs() {
+    const stock = S.catalog.stock || [];
+    const out = [];
+    const taken = new Set(stock.filter(x => x.opensInto).map(x => x.opensInto));
+    for (const b of stock) {
+      if (b.opensInto) continue;
+      const pk = AM.packOf(b);
+      /* Only a box that says how many are in it: a "case" priced like one jug
+         is a wrong unit, not a pair (see unitLooksWrong). */
+      if (!(pk && pk.size > 1)) continue;
+      if (stock.some(x => x.opensInto === b.id)) continue;
+      const bw = pairWords(b.name);
+      if (!bw.size) continue;
+      let best = null, sc = 0;
+      for (const t of stock) {
+        if (t === b || t.opensInto || taken.has(t.id) || AM.packOf(t)) continue;   // a single is not itself a pack
+        if (/^(BX|CS)$/i.test(String(t.uom || '')) || /\bbox\b|\bcase\b/i.test(String(t.name || '').replace(/from box of \d+/i, ''))) continue;
+        const tw = pairWords(t.name);
+        let hit = 0; bw.forEach(w => { if (tw.has(w)) hit++; });
+        const v = hit / new Set([...bw, ...tw]).size;
+        if (v > sc) { sc = v; best = t; }
+      }
+      if (best && sc >= 0.6) {
+        const m = /(?:box of|\/\s*)(\d+)/i.exec(best.name + ' ' + b.name);
+        out.push({ box: b, single: best, size: (pk && pk.size > 1) ? pk.size : (m ? parseInt(m[1], 10) : null) });
+      }
+    }
+    return out;
+  }
+  function boxPairsPanel(d) {
+    const stock = S.catalog.stock || [];
+    const linked = stock.filter(x => AM.boxOpensInto(x));
+    const sugg = suggestPairs();
+    if (!linked.length && !sugg.length) return '';
+    const cnt = id => { const n = d.onHand.get(id); return n == null ? 'not counted' : qty(n); };
+    return `<details class="pairs" ${sugg.length ? 'open' : ''}><summary><strong>Box and single on one count</strong> <span class="muted small">${linked.length} linked${sugg.length ? ', ' + sugg.length + ' that look like a pair' : ''}</span></summary>
+      <p class="muted small">A box sticker and a single sticker for the same thing share one count, kept on the single. Scanning the box takes a full box of singles off; scanning the single takes one. After linking a pair, press Count on the single once, because the two counts it had are added together.</p>
+      ${linked.length ? `<table class="tbl"><thead><tr><th>Box</th><th>Opens into</th><th class="n">In one</th><th class="n">Count (singles)</th><th></th></tr></thead><tbody>
+        ${linked.map(b => { const t = AM.boxOpensInto(b); return `<tr><td>${esc(b.name)}<div class="line-id">${esc(b.id)}</div></td><td>${esc(t.name)}<div class="line-id">${esc(t.id)}</div></td><td class="n">${esc(b.packSize)}</td><td class="n">${esc(cnt(t.id))}</td>
+          <td><button class="btn-ghost pr-unlink" data-id="${esc(b.id)}">Unlink</button></td></tr>`; }).join('')}
+      </tbody></table>` : ''}
+      ${sugg.length ? `<h4 class="grp">Look like a pair, not linked</h4><table class="tbl"><thead><tr><th>Box</th><th>Single</th><th class="n">In one box</th><th class="n">Counts now</th><th></th></tr></thead><tbody>
+        ${sugg.map(x => `<tr><td>${esc(x.box.name)}<div class="line-id">${esc(x.box.id)}</div></td><td>${esc(x.single.name)}<div class="line-id">${esc(x.single.id)}</div></td>
+          <td class="n"><input class="pr-size" data-box="${esc(x.box.id)}" type="number" min="2" step="1" value="${x.size || ''}" placeholder="how many" style="width:5em"></td>
+          <td class="n small">box ${esc(cnt(x.box.id))} · single ${esc(cnt(x.single.id))}</td>
+          <td><button class="btn pr-link" data-box="${esc(x.box.id)}" data-single="${esc(x.single.id)}">Link them</button></td></tr>`).join('')}
+      </tbody></table>
+      <p class="muted small">Not a pair? Leave it. Any box can also be linked by hand on Edit, Opens into.</p>` : ''}
+    </details>`;
+  }
+  function wirePairs() {
+    $$('.pr-link').forEach(b => b.onclick = async () => {
+      const box = S.catalog.stock.find(x => x.id === b.dataset.box);
+      const single = S.catalog.stock.find(x => x.id === b.dataset.single);
+      const inp = $(`.pr-size[data-box="${b.dataset.box}"]`);
+      const n = parseInt(inp && inp.value, 10);
+      if (!box || !single) return;
+      if (!(n > 1)) { AM.toast('Put how many singles are in one box first.', 'warn'); if (inp) inp.focus(); return; }
+      box.opensInto = single.id; box.packSize = n; box.editedBy = S.me || ''; box.editedAt = AM.nowISO();
+      await AM.saveCatalog();
+      AM.toast(`${box.id} now comes off ${single.id}'s count, ${n} to a box. Count ${single.id} once to set it straight.`);
+      AM.render();
+    });
+    $$('.pr-unlink').forEach(b => b.onclick = async () => {
+      const box = S.catalog.stock.find(x => x.id === b.dataset.id);
+      if (!box || !confirm(`Unlink ${box.id}? It goes back to a count of its own, which needs counting.`)) return;
+      delete box.opensInto; box.editedBy = S.me || ''; box.editedAt = AM.nowISO();
+      await AM.saveCatalog();
+      AM.render();
+    });
+  }
+
   AM.after['#/shelf'] = function () {
+    wirePairs();
     const dl = $('#shDl'); if (dl) dl.onclick = downloadSheet;
     $$('.recv').forEach(b => b.onclick = () => receiveModal(b.dataset.id));
     $$('.cnt-go').forEach(b => b.onclick = () => countModal(b.dataset.id));
@@ -874,8 +965,16 @@
           <span class="fld-note">The line on a job's budget this is costed against, worded exactly as it is in JobTread. Used by the job cost report.</span></label>
         <datalist id="budgetLines">${[...new Set(S.catalog.stock.map(x => x.budgetLine).filter(Boolean))].sort().map(b => `<option value="${esc(b)}">`).join('')}</datalist>
         <label class="fld">Tag<input id="mTag" value="${esc(s.id)}" autocomplete="off" ${fresh ? '' : 'disabled'}></label>
+        <label class="fld">Price paid for one ${esc(AM.uomWord(s.uom, 1))}<input id="mPrice" type="number" min="0" step="0.01" value="${s.price != null ? esc(s.price) : ''}" placeholder="before GST">
+          <span class="fld-note">What A&amp;M paid for what one scan takes off the shelf (one ${esc(AM.uomWord(s.uom, 1))}), before GST. Every scan out costs the job at this. ${s.vendor ? 'Now from ' + esc(s.vendor) + '. ' : ''}A delivery entered with Arrived or a packing slip sets it too.</span></label>
+        <label class="fld chk-fld"><input id="mTool" type="checkbox" ${AM.isTool(s) ? 'checked' : ''}> Comes back, it is a tool
+          <span class="fld-note">Brooms, dust pans, shovels. Teardown flags it when fewer come back than went out.</span></label>
       </div>
+      <label class="fld chk-fld" id="mRecostWrap" style="display:none"><input id="mRecost" type="checkbox" checked> Also re-cost what already went out at the old price
+        <span class="fld-note">Fixes the job costs for jobs this went out on at the wrong price.</span></label>
       <label class="fld">Notes<input id="mNotes" value="${esc(s.notes || '')}" autocomplete="off"></label>
+      ${fresh ? '' : `<details><summary class="muted small">Recent entries on ${esc(s.id)} (remove a count or a return entered by mistake)</summary>
+        ${entryList(S.events.filter(e => e.itemId === s.id || (e.itemId && S.catalog.stock.some(b => b.id === e.itemId && b.opensInto === s.id))), 40)}</details>`}
       <p class="muted small">${fresh
         ? 'Nothing has been counted or pulled against this tag yet, so it can still change. If you change it, print a new sticker and throw the old one away.'
         : 'This line has counts or pulls against its tag, so the tag stays as it is. Everything else can change.'}</p>
@@ -888,7 +987,10 @@
       </div>`, el => {
       const v = k => $('#' + k, el).value.trim();
       const gSel = $('#mGroup', el), gWrap = $('#mNewGroupWrap', el);
+      const pr = $('#mPrice', el), rw = $('#mRecostWrap', el);
+      pr.oninput = () => { rw.style.display = s.price != null && pr.value !== '' && Number(pr.value) !== Number(s.price) ? '' : 'none'; };
       gSel.onchange = () => { gWrap.style.display = gSel.value === '__new' ? '' : 'none'; if (gSel.value === '__new') $('#mNewGroup', el).focus(); };
+      wireEntryFixes(el);
       $('#mSave', el).onclick = async () => {
         const warn = $('#mWarn', el);
         const name = v('mName');
@@ -914,8 +1016,23 @@
         if (tag !== s.id && takenIds().has(tag)) { warn.textContent = tag + ' is already taken, or was used once and removed. Pick another.'; return; }
         const twin = S.catalog.stock.find(x => x.id !== s.id && String(x.name || '').trim().toLowerCase() === name.toLowerCase() && x.group === group);
         if (twin) { warn.textContent = `${twin.id} in ${group} already has that name. Two lines with one name get pulled from the wrong one.`; return; }
+        const priceTxt = v('mPrice');
+        const price = priceTxt === '' ? null : Math.round(parseFloat(priceTxt) * 100) / 100;
+        if (priceTxt !== '' && !(price >= 0)) { warn.textContent = 'The price is a number, like 12.50, or leave it empty.'; return; }
         const changes = { name, group, uom: $('#mUnit', el).value, shelf: v('mShelf'), notes: v('mNotes'), budgetLine: v('mBudget'),
           editedBy: S.me || '', editedAt: AM.nowISO() };
+        /* Jen, 14 Dec: "How do I edit pricing?" Price is set here now, with a
+           log of who changed it from what. Re-costing what already went out
+           at the old price is offered (BAG-11 went out at a case price). */
+        if (price !== (s.price == null ? null : Number(s.price))) {
+          changes.price = price;
+          changes.priceLog = (s.priceLog || []).concat([{ at: AM.nowISO(), by: S.me || '', from: s.price == null ? null : Number(s.price), to: price, how: 'edited' }]);
+          if (s.price != null && price != null && $('#mRecost', el).checked) {
+            changes.priceFixes = (s.priceFixes || []).concat([{ from: Number(s.price), to: price, at: AM.nowISO(), by: S.me || '' }]);
+          }
+        }
+        const toolNow = $('#mTool', el).checked;
+        if (toolNow !== AM.isTool(s)) changes.tool = toolNow;
         if (pack != null) changes.packSize = pack; else delete s.packSize;
         if (into) changes.opensInto = into; else delete s.opensInto;
         if (tag === s.id) {
@@ -997,10 +1114,18 @@
   AM.screens['#/jobs'] = function () {
     const d = AM.derive();
     let jobs = (S.catalog.jobs || []).slice().sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-    const closedCount = jobs.filter(j => j.closed).length;
-    if (!jobsShowClosed) jobs = jobs.filter(j => !j.closed);
+    /* Finished: closed on the job, or a demob finalized in the log with
+       nothing sent out after (Jen, 14 Dec: Gorman Willa). Merged copies are
+       left out; they read as the job they were merged into. */
+    jobs = jobs.filter(j => !j.mergedInto);
+    const done = j => !!j.closed || d.demobbed.has(j.id);
+    const closedCount = jobs.filter(done).length;
     const t = jobQuery.trim().toLowerCase();
-    if (t) jobs = jobs.filter(j => ((j.number || '') + ' ' + j.name + ' ' + (j.address || '')).toLowerCase().includes(t));
+    /* Typing searches open and finished jobs alike, so a job finished
+       yesterday is found by its name without pressing Past jobs first. */
+    if (!jobsShowClosed && !t) jobs = jobs.filter(j => !done(j));
+    if (t) jobs = jobs.filter(j => ((j.number || '') + ' ' + (j.name || '') + ' ' + (j.address || '') + ' ' + (j.client || '') + ' ' + (j.jt && j.jt.status || '')).toLowerCase().includes(t))
+      .sort((a, b) => done(a) - done(b));
 
     return `
     <div class="wrap wide">
@@ -1011,7 +1136,7 @@
           <button class="btn" id="jShowClosed">${jobsShowClosed ? 'Hide finished jobs' : `Past jobs (${closedCount} finished)`}</button>
         </div>
         <input id="jq" class="search" placeholder="Job number, street or name" value="${esc(jobQuery)}" autocomplete="off">
-        <div class="muted small pad-y">${jobs.length} job${jobs.length === 1 ? '' : 's'}${t ? ' matching' : jobsShowClosed ? ', open and finished' : ' open'}. A finished job keeps everything, so it can be looked up long after it was closed.</div>
+        <div class="muted small pad-y">${jobs.length} job${jobs.length === 1 ? '' : 's'}${t ? ' matching, open and finished' : jobsShowClosed ? ', open and finished' : ' open'}. A job finalized at teardown moves to Past jobs. It keeps everything, so it can be looked up long after it was closed.</div>
         ${jobs.length ? jobs.map(j => {
           const still = (d.outstanding.get(j.id) || []).length;
           const ph = window.SOP.phase(j.division, j.phase);
@@ -1019,7 +1144,7 @@
           return `<div class="job-fold ${open ? 'open' : ''}">
             <button class="job-head" data-id="${esc(j.id)}">
               <div><strong>${esc(jobLabel(j.id))}</strong>
-                <div class="muted small">${esc(j.address || '')}${ph ? ' · ' + esc(ph.name) : ''}${j.closed ? ' · closed' : ''}</div></div>
+                <div class="muted small">${esc(j.address || '')}${ph ? ' · ' + esc(ph.name) : ''}${done(j) ? ' · finished ' + esc(fmtWhen(j.closed && j.closed !== true ? j.closed : (d.demobbed.get(j.id) || {}).at)) : ''}</div></div>
               <div class="job-count ${still ? 'has' : ''}">${still ? still + ' out' : 'clear'}</div>
             </button>
             ${open ? jobPanel(j, d) : ''}
@@ -1124,6 +1249,69 @@
     a.download = 'Job cost ' + String(j.number || j.id).replace(/[^A-Za-z0-9 -]/g, '') + ' ' + AM.dayISO() + '.csv';
     document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
+  /* FIXING AN ENTRY (Jen, 14 Dec)
+     "How do we delete or edit a return, a pull or a count when something was
+     entered wrong?" An entry is never rubbed out of the log. Remove writes a
+     VOID that names it, with who and why, and every count, job line and cost
+     reads without it. Put back undoes that. To change a number, remove the
+     wrong entry and enter it again the right way. Office only. */
+  const FIXABLE = new Set(['ISSUE', 'RETURN', 'CONSUME', 'TRANSFER', 'COUNT', 'RECEIVE', 'PULL', 'WASTE', 'DEMOB', 'WASTE_NONE', 'STOCK_CHECK', 'MISSING', 'FOUND']);
+  function entryList(events, limit) {
+    const voided = AM.calc ? AM.calc.voidState(S.events) : new Map();
+    const list = events.filter(e => FIXABLE.has(e.type)).slice().sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, limit || 200);
+    if (!list.length) return '<p class="muted small">Nothing entered yet.</p>';
+    return `<table class="tbl"><thead><tr><th>When</th><th>Who</th><th>What</th><th></th></tr></thead><tbody>
+      ${list.map(e => {
+        const v = voided.get(e.id);
+        return `<tr class="${v ? 'ev-void' : ''}"><td class="nowrap small">${esc(fmtWhen(e.at))}</td><td class="small">${esc(e.by || '')}</td>
+          <td class="small">${esc(describe(e))}${v ? `<div class="line-id">taken out by ${esc(v.by)} ${esc(fmtWhen(v.at))}${v.reason ? ': ' + esc(v.reason) : ''}</div>` : ''}</td>
+          <td class="nowrap"><button class="btn-ghost ev-fix" data-ev="${esc(e.id)}" data-act="${v ? 'put' : 'void'}">${v ? 'Put back' : 'Remove'}</button></td></tr>`;
+      }).join('')}</tbody></table>`;
+  }
+  function wireEntryFixes(root) {
+    $$('.ev-fix', root || document).forEach(b => b.onclick = () => {
+      const e = S.events.find(x => x.id === b.dataset.ev);
+      if (!e) return;
+      if (b.dataset.act === 'put') {
+        AM.record({ type: 'UNVOID', targetId: e.id }).then(() => { AM.toast('Put back.'); AM.render(); });
+        return;
+      }
+      AM.modal(`
+        <h3>Remove this entry?</h3>
+        <p><strong>${esc(describe(e))}</strong></p>
+        <p class="muted small">${esc(e.by || 'someone')}, ${esc(fmtWhen(e.at))}. Every count, job line and cost is worked out again without it. It stays in the history, struck through, and can be put back.</p>
+        <label class="fld">Why<input id="evWhy" placeholder="went out before the app, never scanned out" autocomplete="off"></label>
+        <p class="bad small" id="evWarn"></p>
+        <div class="row"><button class="btn" id="evGo">Remove it</button><button class="btn-ghost" onclick="AM.closeModal()">Cancel</button></div>
+      `, el => {
+        $('#evGo', el).onclick = async () => {
+          const why = $('#evWhy', el).value.trim();
+          if (!why) { $('#evWarn', el).textContent = 'Say why, so whoever looks later knows.'; return; }
+          await AM.record({ type: 'VOID', targetId: e.id, targetType: e.type, jobId: e.jobId || e.toJobId || null, itemId: e.itemId || null, reason: why });
+          AM.closeModal();
+          AM.toast('Removed. The counts are worked out without it.');
+          AM.render();
+        };
+        setTimeout(() => { const i = $('#evWhy', el); if (i) i.focus(); }, 60);
+      });
+    });
+  }
+  AM.wireEntryFixes = wireEntryFixes;
+
+  /* What is on site right now (Jen, 14 Dec: "the office doesn't seem to show
+     the equipment that's still on site"). Machines by unit number, then
+     materials still out. */
+  function onSiteNow(j, d) {
+    const units = S.catalog.units.filter(u => { const a = d.unitAt.get(u.id); return a && a.where === 'job' && a.jobId === j.id; });
+    const stock = (d.outstanding.get(j.id) || []).filter(r => d.stockById.has(r.id));
+    if (!units.length && !stock.length) return '<h4 class="grp">On site right now</h4><p class="muted small">Nothing. Every machine and material that went out has been checked in or marked used.</p>';
+    return `<h4 class="grp">On site right now</h4>
+      <table class="tbl"><tbody>
+        ${units.map(u => { const a = d.unitAt.get(u.id); return `<tr><td><strong>${esc(u.name)} ${esc(u.unitNo || '')}</strong><div class="line-id">${esc(u.id)}</div></td><td class="small">machine, there since ${esc(fmtWhen(a.at))}${a.by ? ' · sent by ' + esc(a.by) : ''}</td></tr>`; }).join('')}
+        ${stock.map(r => { const it = d.stockById.get(r.id); return `<tr><td><strong>${esc(it.name)}</strong><div class="line-id">${esc(r.id)}</div></td><td class="small">${esc(AM.qtyLabel(it, r.still))} still out</td></tr>`; }).join('')}
+      </tbody></table>`;
   }
 
   function jobPanel(j, d) {
@@ -1237,6 +1425,8 @@
       </div>
       ${dopOwed.rounds > 1 ? `<p class="muted small">${esc(dopOwed.note)}</p>` : ''}
 
+      ${onSiteNow(j, d)}
+
       ${jobCostPanel(j)}
 
       ${usedRows.length ? `<h4 class="grp">What this job used</h4>
@@ -1318,7 +1508,18 @@
         ${j.jobtreadId ? `<button class="btn-ghost jest" data-id="${esc(j.id)}">${j.pullList ? 'Read the estimate again' : 'Pull the estimate from JobTread'}</button>` : ''}
         <button class="btn-ghost jphase" data-id="${esc(j.id)}">Move the phase</button>
         <button class="btn-ghost jdetail" data-id="${esc(j.id)}">Job detail and the pre-mob list</button>
+        <button class="btn-ghost jmerge" data-id="${esc(j.id)}">Same job as another one</button>
       </div>
+      ${(() => {
+        const copies = (S.catalog.jobs || []).filter(x => x.mergedInto === j.id);
+        return copies.length ? `<p class="muted small">Merged into this job: ${copies.map(x => esc((x.name || x.address || x.id) + ' (started ' + fmtWhen(x.createdAt) + (x.createdBy ? ' by ' + x.createdBy : '') + ')')).join(', ')}.</p>` : '';
+      })()}
+      <details class="jp-entries"><summary><strong>Every entry on this job</strong> <span class="muted small">remove one entered by mistake</span></summary>
+        ${entryList(S.events.filter(e => {
+          const ids = new Set([j.id, ...(S.catalog.jobs || []).filter(x => x.mergedInto === j.id).map(x => x.id)]);
+          return ids.has(e.jobId) || ids.has(e.fromJobId) || ids.has(e.toJobId);
+        }))}
+      </details>
     </div>`;
   }
 
@@ -1335,6 +1536,36 @@
       AM.render();
     });
     $$('.jlink').forEach(b => b.onclick = () => AM.go('#/link'));
+    wireEntryFixes();
+    /* Jen, 14 Dec: 12732 116st, Jussila three times. The copies are marked as
+       the same job; what was logged on them reads as the one kept. */
+    $$('.jmerge').forEach(b => b.onclick = () => {
+      const j = S.catalog.jobs.find(x => x.id === b.dataset.id);
+      if (!j) return;
+      const norm = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const others = (S.catalog.jobs || []).filter(x => x.id !== j.id && !x.mergedInto);
+      const same = others.filter(x => norm(x.name) === norm(j.name) || (x.address && norm(x.address) === norm(j.address)));
+      const rest = others.filter(x => !same.includes(x)).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      const opt = x => `<option value="${esc(x.id)}">${esc(jobLabel(x.id))}${x.address && x.address !== x.name ? ' · ' + esc(x.address) : ''}${x.jobtreadId ? ' · in JobTread' : ''}</option>`;
+      AM.modal(`
+        <h3>${esc(jobLabel(j.id))} is the same job as</h3>
+        <p class="muted small">Pick the one to keep. This copy comes off every list, and everything logged on it (gear out, returns, waste) reads as the one kept. Keep the one that is in JobTread if there is one.</p>
+        <select id="jmTo">${same.length ? `<optgroup label="Same name or address">${same.map(opt).join('')}</optgroup>` : ''}<optgroup label="Every other job">${rest.map(opt).join('')}</optgroup></select>
+        <div class="row"><button class="btn" id="jmGo">Merge into that one</button><button class="btn-ghost" onclick="AM.closeModal()">Cancel</button></div>
+      `, el => {
+        $('#jmGo', el).onclick = async () => {
+          const to = $('#jmTo', el).value;
+          if (!to || to === j.id) return;
+          j.mergedInto = to; j.mergedAt = AM.nowISO(); j.mergedBy = S.me || '';
+          if (!j.closed) j.closed = AM.nowISO();
+          await AM.saveCatalog();
+          AM.closeModal();
+          jobOpen = to;
+          AM.toast('Merged. The copy is off the lists.');
+          AM.render();
+        };
+      });
+    });
 
     /* Reading the estimate. Every line the estimator priced is matched against
        the shelf by name, and anything the match is not sure about is left as
@@ -1387,7 +1618,7 @@
     });
     const jq = $('#jq');
     if (jq) {
-      jq.oninput = () => { jobQuery = jq.value; AM.render(); const f = $('#jq'); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } };
+      jq.oninput = () => { jobQuery = jq.value; AM.render({ force: true }); const f = $('#jq'); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } };
     }
     const jsc = $('#jShowClosed');
     if (jsc) jsc.onclick = () => { jobsShowClosed = !jobsShowClosed; AM.render(); };

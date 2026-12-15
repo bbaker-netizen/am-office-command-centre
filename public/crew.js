@@ -415,11 +415,28 @@
     return plIndex;
   }
 
-  function pickList(onPick) {
-    const rows = pickIndex();
+  /* Where a machine is, for the pick list (Jen, 14 Dec: the ladders are not
+     labelled yet, so Jake picks them off the list and could not tell which
+     were already out on sites). In the shop comes first and can be picked;
+     out on a job, broken or needing cleaning is shown below, greyed. */
+  function unitWhere(u, d) {
+    const at = d.unitAt.get(u.id);
+    if (String(u.status || 'Active') === 'Retired') return { ok: false, text: 'retired' };
+    if (!at || at.where === 'shop' || at.where === undefined) return { ok: true, text: 'in the shop' };
+    if (at.where === 'job') return { ok: false, text: 'out on ' + jobLabel(at.jobId) };
+    if (at.where === 'cleaning') return { ok: false, text: 'needs cleaning' };
+    if (at.where === 'repair') return { ok: false, text: 'out of service' };
+    return { ok: false, text: String(at.where) };
+  }
+
+  function pickList(onPick, opts) {
+    opts = opts || {};
+    let rows = pickIndex();
+    if (opts.group) rows = rows.filter(r => r.kind === 'unit' && (r.item.group || r.item.name) === opts.group);
+    const d = AM.derive();
     AM.modal(`
-      <h3>Pick it off the list</h3>
-      <p class="muted small">Anything added this way is marked, so the shop can see what never got scanned.</p>
+      <h3>${opts.group ? 'Pick the ' + esc(opts.group) : 'Pick it off the list'}</h3>
+      <p class="muted small">${opts.group ? 'The ones in the shop are first. The ones out on jobs are listed under them and cannot be pulled.' : 'Anything added this way is marked, so the shop can see what never got scanned.'}</p>
       <input id="plq" class="search" placeholder="Type a few letters" autocomplete="off">
       <div class="pl-list" id="plList"></div>
       <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button>
@@ -430,36 +447,46 @@
       // whether a 1 means one glove or one box of a hundred.
       const rowHtml = r => {
         const unit = r.kind === 'stock' ? AM.uomLabel(r.item, 1) : '';
-        return `<button class="pl-row" data-id="${esc(r.id)}">
-          <span>${esc(r.name)}${unit ? ` <em class="pl-uom">per ${esc(unit)}</em>` : ''}</span>
+        const w = r.kind === 'unit' ? unitWhere(r.item, d) : null;
+        return `<button class="pl-row${w && !w.ok ? ' pl-away' : ''}" data-id="${esc(r.id)}" ${w && !w.ok && opts.group ? 'disabled' : ''}>
+          <span>${esc(r.name)}${unit ? ` <em class="pl-uom">per ${esc(unit)}</em>` : ''}${w ? ` <em class="pl-where ${w.ok ? 'ok' : ''}">${esc(w.text)}</em>` : ''}</span>
           <span class="line-id">${esc(r.id)}</span>
         </button>`;
+      };
+      /* Machines in the shop before machines that are not, keeping the
+         shop's own order inside each half. */
+      const shopFirst = hits => {
+        const inShop = [], away = [];
+        for (const r of hits) (r.kind === 'unit' && !unitWhere(r.item, d).ok ? away : inShop).push(r);
+        if (!away.length) return inShop.map(rowHtml).join('');
+        return (inShop.length ? `<div class="pl-head">In the shop</div>` + inShop.map(rowHtml).join('') : '') +
+          `<div class="pl-head">Out on jobs or not available</div>` + away.map(rowHtml).join('');
       };
 
       const draw = q => {
         const t = q.trim().toLowerCase();
-        if (t) {
+        if (t || opts.group) {
           // Already in the shop's own order, so the thing they pull every day is
           // the first line rather than the twelfth. No sorting needed here.
           const hits = [];
           for (const r of rows) {
-            if (r.hay.includes(t)) { hits.push(r); if (hits.length >= PL_MAX) break; }
+            if (!t || r.hay.includes(t)) { hits.push(r); if (hits.length >= PL_MAX) break; }
           }
-          list.innerHTML = hits.map(rowHtml).join('') || '<div class="muted pad-y">Nothing matches that.</div>';
+          list.innerHTML = shopFirst(hits) || '<div class="muted pad-y">Nothing matches that.</div>';
         } else {
           const used = rows.filter(r => r.score > 0).slice(0, TOP_USED);
           const usedIds = new Set(used.map(r => r.id));
           const rest = rows.filter(r => !usedIds.has(r.id)).slice(0, PL_MAX);
           list.innerHTML =
             (used.length ? `<div class="pl-head">What this shop pulls most</div>` + used.map(rowHtml).join('') : '') +
-            (rest.length ? `<div class="pl-head">Everything else</div>` + rest.map(rowHtml).join('') : '');
+            (rest.length ? `<div class="pl-head">Everything else</div>` + shopFirst(rest) : '');
         }
       };
 
       // One handler for the whole list, so a redraw costs nothing to re-wire.
       list.onclick = ev => {
         const b = ev.target.closest('.pl-row');
-        if (!b) return;
+        if (!b || b.disabled) return;
         AM.closeModal();
         onPick(b.dataset.id);
       };
@@ -1201,7 +1228,7 @@
       <div class="ret-main">
         <strong>${esc(nameOf(rr))}</strong>
         <span class="line-id">${esc(r.id)}</span>
-        <div class="muted small">${esc(still)} still out${r.back ? ' · ' + esc(qty(r.back)) + ' already checked in' : ''}${r.unscanned ? ' · ' + esc(qty(r.unscanned)) + ' was typed in, not scanned' : ''}</div>
+        <div class="muted small">${esc(still)} still out${r.back ? ' · ' + esc(qty(r.back)) + ' already checked in' : ''}${r.unscanned ? ' · ' + esc(qty(r.unscanned)) + ' went out typed in (picked off the list, not scanned)' : ''}</div>
         ${pk && Math.abs(r.still - Math.round(r.still)) < 0.0001 ? `<div class="muted small">${esc(piecesNote(item, r.still))} out on the job</div>` : ''}
       </div>`;
 
@@ -1656,13 +1683,70 @@
 
     $$('.cnt').forEach(inp => inp.onchange = () => clamp(inp));
 
-    const fin = $('#finGo');
-    if (fin) fin.onclick = async () => {
+    /* TEARDOWN CHECKS BEFORE A JOB IS FINAL (Jen, 14 Dec)
+       1. Waste: Gorman was finalized with nothing logged. The waste log is
+          asked for first; a job that truly had none says so, and that is kept.
+       2. Tools: brooms and dust pans come back. A tool marked used, or fewer
+          back than went out, is flagged before the job closes. */
+    const finalize = async () => {
       const job = jobById(jobId);
       await AM.record({ type: 'DEMOB', jobId });
       if (job) { job.closed = AM.nowISO(); await AM.saveCatalog(); }
       AM.toast('Demob finished. This one is closed.');
       location.hash = '#/';
+    };
+    const toolsShort = () => {
+      const d = AM.derive();
+      const out = [];
+      for (const l of (d.jobLoad.get(jobId) || new Map()).values()) {
+        const it = d.stockById.get(l.id);
+        if (!it || !AM.isTool(it)) continue;
+        const st = AM.settled(l);
+        const gone = Math.round((st.out - st.back) * 10000) / 10000;
+        if (gone > 0.0001) out.push({ it, out: st.out, back: st.back, gone });
+      }
+      return out;
+    };
+    const noWasteSaid = () => (AM.liveEvents ? AM.liveEvents() : S.events).some(e => e.type === 'WASTE_NONE' && e.jobId === jobId);
+    const checkTools = () => {
+      const short = toolsShort();
+      if (!short.length) return finalize();
+      AM.modal(`
+        <h3>Tools that did not all come back</h3>
+        <p class="muted small">Tools come back to the shop. These went out and fewer came back.</p>
+        ${short.map(x => `<div class="tf-flag"><strong>${esc(x.it.name)}</strong> (${esc(x.it.id)}): ${esc(qty(x.out))} went out, ${esc(qty(x.back))} came back, <strong>${esc(qty(x.gone))} missing</strong>.</div>`).join('')}
+        <p class="muted small">If they came back, go back and use Fix the count. If they really are gone (broken or thrown out on site), say so and the office is shown it.</p>
+        <div class="row"><button class="btn" id="tfBack">Go back and fix it</button></div>
+        <button class="btn-ghost wide" id="tfGone">They really are gone, finish the demob</button>
+      `, el => {
+        $('#tfBack', el).onclick = () => AM.closeModal();
+        $('#tfGone', el).onclick = async () => {
+          AM.closeModal();
+          await AM.record({ type: 'TOOL_SHORT', jobId, items: short.map(x => ({ itemId: x.it.id, qty: x.gone })) });
+          finalize();
+        };
+      });
+    };
+    const fin = $('#finGo');
+    if (fin) fin.onclick = async () => {
+      const w = AM.calc ? AM.calc.wasteOf(S.events, jobId, S.catalog) : null;
+      if (w && !w.loads.length && !noWasteSaid()) {
+        AM.modal(`
+          <h3>Log the waste first</h3>
+          <p class="muted small">No waste has been logged on this job. Dispatch books the pickup off the waste log, so it is needed before the job is final.</p>
+          <div class="row"><button class="btn" id="nwLog">Log the waste</button></div>
+          <button class="btn-ghost wide" id="nwNone">No waste came off this job</button>
+        `, el => {
+          $('#nwLog', el).onclick = () => { AM.closeModal(); const b = $('#wBags'); if (b) { b.scrollIntoView({ block: 'center' }); b.focus(); } };
+          $('#nwNone', el).onclick = async () => {
+            AM.closeModal();
+            await AM.record({ type: 'WASTE_NONE', jobId });
+            checkTools();
+          };
+        });
+        return;
+      }
+      checkTools();
     };
 
     $$('.st-chk').forEach(c => c.onchange = async () => {
@@ -1696,7 +1780,7 @@
        Recorded as an edit with who and when, so the history still shows what
        was first entered. */
     $$('.w-edit').forEach(b => b.onclick = () => {
-      const w = AM.calc.wasteOf(S.events, jobId);
+      const w = AM.calc.wasteOf(S.events, jobId, S.catalog);
       const l = w.loads.find(x => x.id === b.dataset.w);
       if (!l) return;
       AM.modal(`
@@ -1726,6 +1810,7 @@
           const bags = parseFloat($('#weBags', el).value) || 0;
           const trailers = parseFloat($('#weTrl', el).value) || 0;
           if (!bags && !trailers) { AM.toast('A load needs bags or trailer loads. To take it off, use the button below.', 'warn'); return; }
+          if (trailers > 0 && !(bags > 0)) { AM.toast('A trailer load needs a rough bag count too. A few bags can go in a truck without a trailer, but a trailer is never empty. Put about how many bags.', 'warn'); $('#weBags', el).focus(); return; }
           if (bags === l.bags && trailers === l.trailers && st === l.stream && wt === l.weight) { AM.closeModal(); return; }
           await AM.record({ type: 'WASTE_EDIT', wasteId: l.id, jobId, bags, trailers, stream: st, weight: wt });
           AM.closeModal();
@@ -1746,6 +1831,10 @@
       const bags = parseFloat(bagEl.value) || 0;
       const trailers = parseFloat(trlEl.value) || 0;
       if (!bags && !trailers) { AM.toast('Put a number in first.', 'warn'); return; }
+      /* Jen, 14 Dec: Millwoods had a trailer load of each with 0 bags. Bags
+         without a trailer is fine (a few go in the back of a truck); a
+         trailer with no bag count is not. */
+      if (trailers > 0 && !(bags > 0)) { AM.toast('A trailer load needs a rough bag count too. A few bags can go in a truck without a trailer, but a trailer is never empty. Put about how many bags.', 'warn'); bagEl.focus(); return; }
       // Emptied before the record, so the redraw that follows does not put the
       // last load back into the boxes and invite it being logged twice.
       AM.clearTyped(bagEl); AM.clearTyped(trlEl);
@@ -2142,7 +2231,7 @@
          anything else at the same address. Typing finds closed jobs too. */
       if (t && reopen) {
         const have = new Set(jobs.map(j => j.id));
-        jobs = jobs.concat((S.catalog.jobs || []).filter(j => j.closed && !have.has(j.id)));
+        jobs = jobs.concat((S.catalog.jobs || []).filter(j => j.closed && !j.mergedInto && !have.has(j.id)));
       }
       if (t) jobs = jobs.filter(j =>
         ((j.number || '') + ' ' + j.name + ' ' + (j.address || '')).toLowerCase().includes(t));
@@ -2198,11 +2287,30 @@
         <button class="job-btn" id="njAb"><strong>Abatement</strong></button>
         <button class="job-btn" id="njRe"><strong>Restoration</strong></button>
       </div>
+      <div id="njTwin"></div>
       <p class="muted small">Nothing needs to exist in JobTread. The office picks it up later.</p>
     `, el => {
       const make = async division => {
         const name = $('#njName', el).value.trim();
         if (!name) { $('#njName', el).focus(); return; }
+        /* Jen, 14 Dec: 12732 116st, Jussila was started three times. A job
+           already on the list under the same words is offered instead. */
+        const norm = t => String(t || '').toLowerCase().replace(/\b(nw|sw|ne|se|street|st|avenue|ave)\b/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+        const want = norm(name);
+        const twin = want.length >= 4 && (S.catalog.jobs || []).find(j => !j.mergedInto &&
+          [j.name, j.address].some(x => { const n = norm(x); return n && (n === want || n.startsWith(want) || want.startsWith(n)); }));
+        if (twin && !el.dataset.twinOk) {
+          const w = $('#njTwin', el);
+          w.innerHTML = `<p class="warn-text"><strong>${esc(jobLabel(twin.id))}</strong> is already on the list${twin.closed ? ' (cleared)' : ''}.</p>
+            <button class="job-btn" id="njUse"><strong>Use that one</strong></button>
+            <button class="btn-ghost" id="njNew">No, this is a different job</button>`;
+          $('#njUse', el).onclick = async () => {
+            if (twin.closed) { twin.reopened = (twin.reopened || []).concat([{ at: AM.nowISO(), by: S.me, wasClosed: twin.closed }]); twin.closed = false; await AM.saveCatalog(); }
+            AM.closeModal(); onPick(twin.id);
+          };
+          $('#njNew', el).onclick = () => { el.dataset.twinOk = '1'; w.innerHTML = '<p class="muted small">Pick Abatement or Restoration again.</p>'; };
+          return;
+        }
         const id = 'INV-' + AM.dayISO().replace(/-/g, '') + '-' + Math.random().toString(36).slice(2, 5).toUpperCase();
         S.catalog.jobs = S.catalog.jobs || [];
         S.catalog.jobs.push({

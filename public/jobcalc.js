@@ -14,6 +14,56 @@
   const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
   const byAt = (a, b) => (String(a.at) < String(b.at) ? -1 : String(a.at) > String(b.at) ? 1 : 0);
 
+  /* ------------------------------------------------- fixing the record
+
+     Jen, 14 Dec: "How do we delete or edit a return, a pull or a count when
+     something was entered wrong?" The log is never rewritten. A wrong entry is
+     taken out with a VOID that names it (who, when, why), and put back with an
+     UNVOID. The latest one wins. Every count, job line and cost reads the log
+     through this, so a removed entry is gone from all of them at once, and the
+     office history still shows it struck through.
+
+     Jen, 14 Dec: the same job started three times on the crew phones
+     (12732 116st, Jussila). The office marks the copies as the same job
+     (job.mergedInto), and everything logged against a copy reads as the job it
+     was merged into. */
+  function voidState(events) {
+    const v = new Map();
+    for (const e of (events || []).slice().sort(byAt)) {
+      if (e.type === 'VOID' && e.targetId) v.set(e.targetId, { at: e.at, by: e.by || '', reason: e.reason || '' });
+      else if (e.type === 'UNVOID' && e.targetId) v.delete(e.targetId);
+    }
+    return v;
+  }
+  function mergeMap(catalog) {
+    const jobs = (catalog && catalog.jobs) || [];
+    const into = new Map();
+    for (const j of jobs) if (j && j.mergedInto && j.mergedInto !== j.id) into.set(j.id, j.mergedInto);
+    const end = id => { let x = id, n = 0; while (into.has(x) && n++ < 10) x = into.get(x); return x; };
+    const out = new Map();
+    for (const id of into.keys()) out.set(id, end(id));
+    return out;
+  }
+  function effective(catalog, events) {
+    const list = events || [];
+    const voided = list.some(e => e.type === 'VOID') ? voidState(list) : null;
+    const merged = mergeMap(catalog);
+    if (!(voided && voided.size) && !merged.size) return list;
+    const re = id => (id && merged.has(id) ? merged.get(id) : id);
+    const out = [];
+    for (const e of list) {
+      if (voided && voided.has(e.id)) continue;
+      if (merged.size && (merged.has(e.jobId) || merged.has(e.fromJobId) || merged.has(e.toJobId))) {
+        const c = { ...e };
+        if (c.jobId) c.jobId = re(c.jobId);
+        if (c.fromJobId) c.fromJobId = re(c.fromJobId);
+        if (c.toJobId) c.toJobId = re(c.toJobId);
+        out.push(c);
+      } else out.push(e);
+    }
+    return out;
+  }
+
   /* ------------------------------------------------------------------ waste
 
      WASTE      { id, jobId, bags, trailers, stream: asbestos|clean, weight: normal|heavy }
@@ -23,9 +73,9 @@
      edit, not by logging the opposite. The latest edit of a load wins. Anything
      logged before the type split counts as asbestos, and before the weight
      question as normal. */
-  function wasteOf(events, jobId) {
+  function wasteOf(events, jobId, catalog) {
     const loads = new Map();
-    for (const e of (events || []).slice().sort(byAt)) {
+    for (const e of effective(catalog, events).slice().sort(byAt)) {
       if (e.jobId !== jobId) continue;
       if (e.type === 'WASTE') {
         loads.set(e.id, {
@@ -134,15 +184,25 @@
       return lines.get(id);
     };
     const avg = l => (l.issued > 0 ? l.issuedCost / l.issued : 0);
+    /* Jen, 14 Dec: BAG-11 was priced at a case ($273.06) while it is pulled
+       one bag at a time. Correcting a price on Materials, Edit can re-cost what
+       already went out at the old price (item.priceFixes). */
+    const fixed = (e, c) => {
+      const it = stock.get(e.itemId);
+      for (const f of (it && it.priceFixes) || []) {
+        if (Math.abs(Number(f.from) - c) < 0.005 && String(e.at) <= String(f.at)) return Number(f.to);
+      }
+      return c;
+    };
     const costFor = (e, l) => {
-      if (e.unitCost != null && isFinite(Number(e.unitCost))) return Number(e.unitCost);
+      if (e.unitCost != null && isFinite(Number(e.unitCost))) return fixed(e, Number(e.unitCost));
       const it = stock.get(e.itemId);
       if (it && Number(it.price) > 0) { l.priceToday = true; return Number(it.price); }
       l.noCost = true;
       return 0;
     };
 
-    for (const e of (events || []).slice().sort(byAt)) {
+    for (const e of effective(cat, events).slice().sort(byAt)) {
       const touches = e.jobId === jobId || e.fromJobId === jobId || e.toJobId === jobId;
       if (!touches) continue;
       if (e.type === 'DEMOB' && e.jobId === jobId) { final = { at: e.at, by: e.by || '' }; continue; }
@@ -174,7 +234,7 @@
         }
         if (e.toJobId === jobId) {
           const l = lineOf(e.itemId);
-          const c = e.unitCost != null ? Number(e.unitCost) : costFor(e, l);
+          const c = e.unitCost != null ? fixed(e, Number(e.unitCost)) : costFor(e, l);
           l.issued += q; l.issuedCost += q * c; l.movedIn = (l.movedIn || 0) + q; lastAt = e.at;
         }
       }
@@ -224,7 +284,7 @@
     return item && Number(item.price) > 0 ? r4(item.price) : null;
   }
 
-  const api = { wasteOf, wasteTaskText, mergeTaskDescription, jobCost, unitCostNow, BLOCK_START, BLOCK_END };
+  const api = { effective, voidState, mergeMap, wasteOf, wasteTaskText, mergeTaskDescription, jobCost, unitCostNow, BLOCK_START, BLOCK_END };
   root.AMJobCalc = api;
   if (root.AM) root.AM.calc = api;
 })(typeof window !== 'undefined' ? window : globalThis);
