@@ -157,6 +157,17 @@ function kindOf(item) {
 }
 AM.kindOf = kindOf;
 
+/* A tool comes back to the shop; it is not used up (Jen, 14 Dec: brooms and
+   dust pans). Set on Materials, Edit ("Comes back, it is a tool"), and
+   otherwise read off the group and the name. */
+const TOOL_NAME_RE = /\b(broom|dust ?pans?|shovel|squeegee|scraper|bucket|ladder|hammer|pry ?bar|crow ?bar|extension cord|sprayer|pump sprayer|snips|wrench|drill)\b/i;
+AM.isTool = item => {
+  if (!item) return false;
+  if (item.tool === true) return true;
+  if (item.tool === false) return false;
+  return /^(hand |small )?tools?$|ladders?/i.test(String(item.group || '').trim()) || TOOL_NAME_RE.test(String(item.name || ''));
+};
+
 // Opened, part used, part back. True of everything except a single item and a
 // machine. This is what decides whether a part quantity is allowed at all.
 const isContainer = item => {
@@ -592,8 +603,16 @@ AM.checkConnections = checkConnections;
    Rebuilt from the event log every time it changes. Nothing here is stored, so
    it can never drift away from what actually happened. */
 
+/* Every movement as the counts should read it: entries the office took out
+   (VOID) left out, and a job merged into another read as that job. */
+function liveEvents() {
+  return window.AMJobCalc ? AMJobCalc.effective(S.catalog, S.events) : S.events;
+}
+AM.liveEvents = liveEvents;
+
 function derive() {
   const cat = S.catalog || { units: [], stock: [], jobs: [] };
+  const EV = liveEvents();
   const unitById = new Map(cat.units.map(u => [u.id, u]));
   const stockById = new Map(cat.stock.map(s => [s.id, s]));
 
@@ -645,7 +664,7 @@ function derive() {
     l.lastAt = e.at;
   };
 
-  for (const raw of S.events) {
+  for (const raw of EV) {
     const e = raw.itemId && stockById.has(raw.itemId) ? asCounted(raw, stockById) : raw;
     switch (e.type) {
 
@@ -881,7 +900,7 @@ function derive() {
      and count it. */
   const established = new Set();
   for (const s of cat.stock) if (s.onHand != null && !boxOpensInto(s)) established.add(s.id);
-  for (const raw of S.events) {
+  for (const raw of EV) {
     if (raw.type !== 'COUNT' && raw.type !== 'RECEIVE') continue;
     const e = raw.itemId && stockById.has(raw.itemId) ? asCounted(raw, stockById) : raw;
     established.add(e.itemId);
@@ -908,7 +927,7 @@ function derive() {
   // not back. Absent is normal. Overdue is a phone call.
   const overdue = [];
   const today = dayISO();   /* local day: after 6 pm the UTC date is tomorrow */
-  for (const e of S.events) {
+  for (const e of EV) {
     if (e.type !== 'ISSUE' || !e.dueBack || !unitById.has(e.itemId)) continue;
     const at = unitAt.get(e.itemId);
     if (at && at.where === 'job' && e.dueBack < today) {
@@ -922,15 +941,25 @@ function derive() {
      count, normal or heavy) reads the same here, on the JobTread task and in
      the job report. The totals keep the shape the screens already use. */
   if (window.AMJobCalc) {
-    const jobs = new Set(S.events.filter(e => e.type === 'WASTE').map(e => e.jobId));
+    const jobs = new Set(EV.filter(e => e.type === 'WASTE').map(e => e.jobId));
     waste.clear();
     for (const j of jobs) {
-      const w = AMJobCalc.wasteOf(S.events, j);
+      const w = AMJobCalc.wasteOf(S.events, j, S.catalog);
       waste.set(j, { bags: w.bags, trailers: w.trailers, clean: w.totals.clean, asbestos: w.totals.asbestos, loads: w.loads });
     }
   }
 
-  S.derived = { onHand, unitAt, jobLoad, outstanding, dop, repairLog, lost, waste, received, requests, overdue, unitById, stockById, movedSince };
+  /* Jen, 14 Dec: Gorman Willa was finalized and then could not be found under
+     past jobs. A finished demob is in the movement log for good, so a job
+     whose last word is a DEMOB counts as finished even if the closed flag on
+     the job record was lost between two phones saving at once. */
+  const demobbed = new Map();
+  for (const e of EV) {
+    if (e.type === 'DEMOB' && e.jobId) demobbed.set(e.jobId, { at: e.at, by: e.by || '' });
+    else if ((e.type === 'ISSUE' && e.jobId) || (e.type === 'TRANSFER' && e.toJobId) || (e.type === 'REOPEN' && e.jobId)) demobbed.delete(e.type === 'TRANSFER' ? e.toJobId : e.jobId);
+  }
+
+  S.derived = { demobbed, onHand, unitAt, jobLoad, outstanding, dop, repairLog, lost, waste, received, requests, overdue, unitById, stockById, movedSince };
   return S.derived;
 }
 AM.derive = derive;
@@ -1143,7 +1172,7 @@ function mergeTombstones(local, server) {
   return out;
 }
 
-function mergeList(base, local, server, key, tombs, hasBase) {
+function mergeList(base, local, server, key, tombs, hasBase, rowMerge) {
   const bM = new Map((base || []).map(o => [rowKey(o, key), o]));
   const lM = new Map((local || []).map(o => [rowKey(o, key), o]));
   const dead = tombs || {};
@@ -1174,6 +1203,12 @@ function mergeList(base, local, server, key, tombs, hasBase) {
     if (!hasBase) { out.push(sRow); continue; }
     const bRow = bM.get(id);
     // Changed here since the office last confirmed it: this phone wins.
+    /* Jobs are merged field by field (Jen, 14 Dec: Gorman Willa was finalized
+       on Jake's phone and the closed mark was lost). A phone that closed the
+       job and the office or the JobTread sync touching another field of the
+       same job used to be whole row against whole row, so one side's change
+       went. Now each keeps its own field. */
+    if (rowMerge && bRow && !same(lRow, bRow) && !same(sRow, bRow)) { out.push(rowMerge(bRow, lRow, sRow)); continue; }
     out.push(!bRow || !same(lRow, bRow) ? lRow : sRow);
   }
 
@@ -1210,7 +1245,7 @@ function mergeCatalog(local, server, base) {
   const tombs = mergeTombstones(local, server);
   for (const [name, key] of CATALOG_LISTS) {
     if (server[name] || local[name]) {
-      out[name] = mergeList(b[name], local[name], server[name], key, tombs[name], !!base);
+      out[name] = mergeList(b[name], local[name], server[name], key, tombs[name], !!base, name === 'jobs' ? merge3 : null);
     }
   }
   if (Object.keys(tombs).length) out.deleted = tombs;
@@ -2009,9 +2044,10 @@ function clearTyped(el) {
 }
 AM.clearTyped = clearTyped;
 
-function render() {
+function render(opts) {
   // The code comes before the PIN: you get into the building, then you sign in.
   if (!S.catalog) return;
+  const force = !!(opts && opts.force);
   if (S.locked) { renderLock(); return; }
   document.body.classList.remove('locked');
   renderTabs();
@@ -2022,7 +2058,10 @@ function render() {
   /* Somebody is mid-word. Leave the screen alone and come back when they are
      done. The counts on it go a few seconds stale, which nobody notices, and
      what they typed survives, which they very much do. */
-  if (S.renderRoute === r && holdingTyping(view)) {
+  /* force: a search box redrawing its own list as you type (Jen, 14 Dec: the
+     office job search did nothing, because this very rule held the redraw
+     while the box had something typed in it). */
+  if (!force && S.renderRoute === r && holdingTyping(view)) {
     S.renderHeld = true;
     return;
   }
@@ -2111,7 +2150,7 @@ function reportProblem(err, where) {
     reported.add(key); lastReport = Date.now();
     fetch('/api/sync?report=1', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ message, where: String(where || '') + (err && err.stack ? ' | ' + String(err.stack).split('\n').slice(0, 3).join(' / ') : ''),
-        route: location.hash, app: 'am-inv-v113', device: navigator.userAgent.slice(0, 120) }) }).catch(() => {});
+        route: location.hash, app: 'am-inv-v114', device: navigator.userAgent.slice(0, 120) }) }).catch(() => {});
   } catch (e) {}
 }
 AM.reportProblem = reportProblem;

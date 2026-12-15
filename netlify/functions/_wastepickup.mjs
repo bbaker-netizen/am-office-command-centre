@@ -104,7 +104,7 @@ export async function wastePickup(s, fresh, { pave, organizationId, send, env = 
   for (const jobId of [...new Set(list.map(e => e.jobId))]) {
     const mine = list.filter(e => e.jobId === jobId);
     const job = (catalog.jobs || []).find(j => j.id === jobId) || {};
-    const waste = calc().wasteOf(events, jobId);
+    const waste = calc().wasteOf(events, jobId, catalog);
     const by = (mine[mine.length - 1] || {}).by || waste.lastBy;
     const r = { jobId, jobtreadId: job.jobtreadId || null, at: now };
     let taskNote = "";

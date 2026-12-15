@@ -68,18 +68,29 @@ export function parseKey(key) {
 
 /* One form's answers into lines. A number is a count; zero or blank is skipped;
    anything else (the "Anything else not on this list" box) is kept as a note. */
+/* Jen, 14 Dec: the most used items on the mob sheet get one or two stars at
+   the start of the field name ("** GENERAL: Tyvek suits (boxes)") so the PMs
+   see them first. Matches are saved against the field name, so the stars are
+   taken off before anything is keyed on it: a starred field keeps its match,
+   and the star count rides along for the pull list to show. */
+export function starsOf(key) {
+  const m = /^[\s*\u2605\u2606\u2B50]+/.exec(String(key || ""));
+  return { key: m ? String(key).slice(m[0].length).trim() : String(key || "").trim(), star: m ? (m[0].match(/[*\u2605\u2606\u2B50]/g) || []).length : 0 };
+}
+
 export function parseValues(values, form) {
   const lines = [], notes = [];
-  for (const [key, raw] of Object.entries(values || {})) {
+  for (const [rawKey, raw] of Object.entries(values || {})) {
+    const { key, star } = starsOf(rawKey);
     const v = Array.isArray(raw) ? raw.join(", ") : String(raw == null ? "" : raw);
     const t = v.trim();
     if (!t) continue;
     const n = Number(t);
     if (Number.isFinite(n)) {
       if (n <= 0) continue;
-      lines.push({ key: key.trim(), ...parseKey(key), qty: n, form });
+      lines.push({ key: key.trim(), ...parseKey(key), qty: n, form, ...(star ? { star } : {}) });
     } else if (/^(yes|true|x|✓)$/i.test(t)) {
-      lines.push({ key: key.trim(), ...parseKey(key), qty: 1, form });
+      lines.push({ key: key.trim(), ...parseKey(key), qty: 1, form, ...(star ? { star } : {}) });
     } else if (/^(no|false|n\/a|none)$/i.test(t)) {
       continue;
     } else {

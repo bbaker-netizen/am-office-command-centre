@@ -44,7 +44,7 @@
     const sentAt = new Map();         // jobId -> last SEND time
     const qtySet = new Map();         // jobId -> Map(line -> PULLQTY)
     const issued = new Map();         // jobId -> ISSUEs through Mobilize since the last send
-    for (const e of S.events) {
+    for (const e of (AM.liveEvents ? AM.liveEvents() : S.events)) {
       if (e.type === 'PULLQTY') {
         const m = qtySet.get(e.jobId) || new Map();
         m.set(e.line, e); qtySet.set(e.jobId, m);
@@ -140,11 +140,42 @@
     return { ...a, guess: true };
   }
 
+  /* A field name with stars in front (Jen, 14 Dec) keeps the match it had
+     without them. The server takes them off; this covers a sheet read before. */
+  const bareKey = k => String(k || '').replace(/^[\s*\u2605\u2606\u2B50]+/, '').trim();
   function matchOf(l) {
-    const m = ((S.catalog.settings || {}).mobMap || {})[l.key];
+    const map = (S.catalog.settings || {}).mobMap || {};
+    const m = map[l.key] || map[bareKey(l.key)];
     if (m) return m;
     return guess(l);
   }
+
+  /* SHEET UNITS AGAINST SHELF UNITS (Jen, 14 Dec)
+     3" duct tape on the sheet counts rolls. It was matched to SUP-09, which is
+     a box of 16, so "6" went out as 6 boxes (96 rolls). When the sheet counts
+     singles (rolls, each, suits) and the match is a box, the pull goes on the
+     single's tag if the box opens into one, and otherwise as the right part of
+     a box. The line still counts in the sheet's own unit. */
+  const PIECE_RE = /^(rolls?|each|ea|singles?|pieces?|pcs|suits?|pairs?|bags?|units?|cans?|tubes?|bottles?|blades?|knives)$/i;
+  const BOX_RE = /^(box|boxes|bx|case|cases|cs|pack|packs|pk|pkg|bale|bales|carton|cartons)$/i;
+  function sheetToShelf(l, itemId, n) {
+    const it = stockById(itemId);
+    if (!it || !(n > 0)) return { itemId, qty: n };
+    const unit = String(l.unit || '').trim();
+    const pk = AM.packOf ? AM.packOf(it) : null;
+    const single = AM.boxOpensInto ? AM.boxOpensInto(it) : null;
+    if (pk && pk.size > 1 && PIECE_RE.test(unit)) {
+      if (single) return { itemId: single.id, qty: n, sheetQty: n, note: `${it.id} is a box of ${pk.size}, so this goes out as ${n} single ${single.id}` };
+      return { itemId, qty: Math.round(n / pk.size * 10000) / 10000, sheetQty: n, note: `${it.id} is a box of ${pk.size}, so ${n} is ${Math.round(n / pk.size * 100) / 100} of a box` };
+    }
+    /* The other way round: the sheet counts boxes and the match is the single. */
+    if (BOX_RE.test(unit) && !pk) {
+      const box = (S.catalog.stock || []).find(x => x.opensInto === it.id && Number(x.packSize) > 1);
+      if (box) return { itemId, qty: n * Number(box.packSize), sheetQty: n, note: `the sheet counts boxes, so ${n} is ${n * Number(box.packSize)} of ${it.id}` };
+    }
+    return { itemId, qty: n };
+  }
+  AM.sheetToShelf = sheetToShelf;
   AM.mobMatch = matchOf;
   AM.pullTarget = (j, l) => targetOf(progress(j).js, l);
 
@@ -183,22 +214,54 @@
      its group. Each movement counts once, against the first line that wants it. */
   function mobilized(lines, issued) {
     const pool = new Map();
+    const names = new Map();          // pool key -> a name, for matching by words
     for (const raw of issued || []) {
       const e = AM.asCounted ? AM.asCounted(raw) : raw;
       const u = unitById(e.itemId);
       const k = u ? 'g:' + (u.group || u.name) : 's:' + e.itemId;
       pool.set(k, (pool.get(k) || 0) + (u ? 1 : (e.qty || 0)));
+      if (!names.has(k)) names.set(k, u ? (u.group || u.name) : ((stockById(e.itemId) || {}).name || e.itemId));
     }
+    /* Jen, 14 Dec (Sonier): the crew mobilized by hand and the pull list still
+       showed nothing pulled. Two reasons. A line matched to a box (SUP-11) never
+       saw the singles that went out (CON-08), because a box counts as its
+       singles. And a line nobody had matched yet saw nothing at all. Now a box
+       line reads its singles in boxes, and an unmatched line takes something
+       that went out with a name close enough to its own. */
+    const keyOf = mt => {
+      if (mt.group) return { k: 'g:' + mt.group, per: 1 };
+      const u = unitById(mt.itemId);
+      if (u) return { k: 'g:' + (u.group || ''), per: 1 };
+      const it = stockById(mt.itemId);
+      const single = it && AM.boxOpensInto ? AM.boxOpensInto(it) : null;
+      return single ? { k: 's:' + single.id, per: Number(it.packSize) || 1 } : { k: 's:' + mt.itemId, per: 1 };
+    };
     const out = new Map();
+    const take = (l, k, per) => {
+      const have = pool.get(k) || 0;
+      if (!(have > 0)) return false;
+      const t = Math.min(have / per, Math.max(0, l.want - l.got));
+      if (t > 0) { out.set(l.key, (out.get(l.key) || 0) + Math.round(t * 10000) / 10000); pool.set(k, have - t * per); return true; }
+      return false;
+    };
+    const unmatched = [];
     for (const l of lines) {
       const mt = matchOf(l);
-      if (!mt || mt.skip) continue;     // a guess counts too: the scan names the exact item
-      const k = mt.group ? 'g:' + mt.group : unitById(mt.itemId) ? 'g:' + (unitById(mt.itemId).group || '') : 's:' + mt.itemId;
-      const have = pool.get(k) || 0;
-      if (!(have > 0)) continue;
-      const take = Math.min(have, Math.max(0, l.want - l.got));
-      if (take > 0) { out.set(l.key, take); pool.set(k, have - take); }
+      if (mt && mt.skip) continue;
+      if (!mt) { unmatched.push(l); continue; }     // a guess counts too: the scan names the exact item
+      const { k, per } = keyOf(mt);
+      if (!take(l, k, per) && mt.guess) unmatched.push(l);   // a guess that found nothing gives way to a name match
     }
+    for (const l of unmatched) {
+      let best = null, sc = 0;
+      for (const [k, n] of pool) {
+        if (!(n > 0)) continue;
+        const v = score(l.name, names.get(k));
+        if (v > sc) { sc = v; best = k; }
+      }
+      if (best && sc >= 0.5) take(l, best, 1);
+    }
+    out.left = [...pool.entries()].filter(([, n]) => n > 0.0001).map(([k, n]) => ({ key: k, qty: Math.round(n * 10000) / 10000, name: names.get(k) }));
     return out;
   }
 
@@ -221,10 +284,11 @@
   }
   AM.pullProgress = progress;
 
-  const pulledQty = (js, l) => (js.lines.get(l.key) || []).reduce((n, p) => n + (p.qty || 0), 0);
+  const lineQ = p => (p.sheetQty != null ? Number(p.sheetQty) : (p.qty || 0));
+  const pulledQty = (js, l) => (js.lines.get(l.key) || []).reduce((n, p) => n + lineQ(p), 0);
   /* What already went to the job on this line through Send to job. A line
      with nothing on the shelf (no item) counts as sent once ticked and sent. */
-  const sentQty = (js, l) => (js.sent || []).filter(p => p.line === l.key).reduce((n, p) => n + (p.qty || 0), 0);
+  const sentQty = (js, l) => (js.sent || []).filter(p => p.line === l.key).reduce((n, p) => n + lineQ(p), 0);
 
   /* Jobs with a pull list not yet sent. Used for the red on Coming up. */
   AM.jobsWaitingToPull = function () {
@@ -364,7 +428,7 @@
         ? `<button class="btn-ghost pl-undo" data-key="${esc(l.key)}">${mt && mt.skip ? 'Undo, not pulled' : 'Undo'}</button>` : '';
       return `<div class="pull-row ${full ? 'done' : 'waiting'}" data-key="${esc(l.key)}">
         <div class="pull-main">
-          <strong>${esc(l.name)}</strong>
+          <strong>${l.star ? '<span class="pl-star" title="Most used">' + '★'.repeat(Math.min(2, l.star)) + '</span> ' : ''}${esc(l.name)}</strong>
           <div class="pull-need">${changed
             ? `<strong>${esc(qty(want))}</strong>${l.unit ? ' ' + esc(l.unit) : ''} going <span class="muted small">(sheet says ${esc(qty(l.qty))}, changed by ${esc(changed.by || 'the shop')}${changed.reason ? ': ' + esc(changed.reason) : ''})</span>`
             : `${esc(qty(l.qty))}${l.unit ? ' ' + esc(l.unit) : ''}`}${got && !full ? ` · ${esc(qty(got))} pulled so far` : ''}
@@ -398,6 +462,19 @@
       ${(sheet.notes || []).length ? `<div class="panel note"><h2>Also asked for</h2>
         ${sheet.notes.map(n => `<p>${esc(n.text).replace(/\n/g, '<br>')}</p>`).join('')}
         <p class="muted small">Written in on the sheet, not a line the app can count. Pull it by hand.</p></div>` : ''}
+      ${(() => {
+        /* Jen, 14 Dec (Sonier): what went out through Mobilize that no line
+           on this list has counted. Matching it here teaches the list, so the
+           next job counts it by itself. */
+        const left = (p.js.mob && p.js.mob.left) || [];
+        if (!left.length) return '';
+        const opts = sheet.lines.map(l => `<option value="${esc(l.key)}">${esc((l.group ? l.group + ': ' : '') + l.name)}</option>`).join('');
+        return `<div class="panel note"><h2>Sent through Mobilize, not on a line yet</h2>
+          <p class="muted small">This went to the job by scanning in Mobilize, but no line on this list has counted it. Pick the line it belongs to and the list counts it, on this job and every job after.</p>
+          ${left.map(x => `<div class="find-row"><div><strong>${esc(x.name || x.key)}</strong><div class="muted small">${esc(qty(x.qty))} sent · ${esc(x.key.slice(2))}</div></div>
+            <div><select class="pl-mobmatch" data-k="${esc(x.key)}"><option value="">which line is it</option>${opts}</select></div></div>`).join('')}
+        </div>`;
+      })()}
       ${groups.map(g => `<div class="panel">
         <h4 class="grp">${esc(g.name || 'Other')}</h4>
         <div class="pull-list">${g.lines.map(row).join('')}</div>
@@ -477,16 +554,19 @@
       const got = pulledQty(pj, l) + sentQty(pj, l) + (pj.mob.get(l.key) || 0);
       const left = Math.round((targetOf(pj, l) - got) * 10000) / 10000;
       if (!(left > 0)) return;
+      const cv = !mt.skip && mt.itemId ? sheetToShelf(l, mt.itemId, left) : { itemId: null, qty: left };
       const pull = async (n, check) => {
         if (mt.guess && mt.itemId) await setMatch(l.key, { itemId: mt.itemId });
-        await AM.record({ type: 'PULL', jobId, line: l.key, itemId: mt.skip ? null : mt.itemId, qty: n });
-        if (check) await AM.record(AM.stockCheckEvent(check, jobId, n, 'pull list'));
+        const ev = { type: 'PULL', jobId, line: l.key, itemId: mt.skip ? null : cv.itemId, qty: cv.qty };
+        if (cv.sheetQty != null) ev.sheetQty = cv.sheetQty;
+        await AM.record(ev);
+        if (check) await AM.record(AM.stockCheckEvent(check, jobId, cv.qty, 'pull list'));
         AM.beep(true); AM.buzz();
-        AM.toast(`${qty(n)}${l.unit ? ' ' + l.unit : ''} pulled and ready.`);
+        AM.toast(`${qty(n)}${l.unit ? ' ' + l.unit : ''} pulled and ready.${cv.note ? ' ' + cv.note + '.' : ''}`);
       };
       /* Jen, 10 Dec: not enough on the shelf by the app's count, or what is
          there is held for another job. Ask; the man at the shelf decides. */
-      const short = !mt.skip && mt.itemId ? AM.shortStock(mt.itemId, left, jobId, { ownHeld: true }) : null;
+      const short = !mt.skip && cv.itemId ? AM.shortStock(cv.itemId, cv.qty, jobId, { ownHeld: true }) : null;
       if (!short) return pull(left, null);
       AM.beepDup();
       AM.shortStockModal(short, {
@@ -502,6 +582,14 @@
     $$('.pl-go').forEach(b => b.onclick = () => {
       const l = lineOf(b.dataset.key);
       return pullStockLine(l, l && matchOf(l));
+    });
+
+    $$('.pl-mobmatch').forEach(sel => sel.onchange = async () => {
+      if (!sel.value) return;
+      const k = sel.dataset.k;
+      await setMatch(sel.value, k.startsWith('g:') ? { group: k.slice(2) } : { itemId: k.slice(2) });
+      AM.toast('Matched. The list counts it now.');
+      AM.render();
     });
 
     $$('.pl-undo').forEach(b => b.onclick = async () => {
@@ -642,7 +730,7 @@
         title: `${l.name}: ${machineLeft(l)} still needed`,
         hint: 'Scan each machine as it comes off the shelf',
         altLabel: 'Pick it off the list',
-        onAlt: () => AM.closeScanner(() => AM.pickList(id => onCode(id))),
+        onAlt: () => AM.closeScanner(() => AM.pickList(id => onCode(id), { group: mt.group || (unitById(mt.itemId) || {}).group })),
         onClose: () => AM.render()
       });
     };

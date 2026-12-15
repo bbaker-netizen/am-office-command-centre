@@ -4,6 +4,8 @@
    what a read-only summary needs: what is on the shelf, where each machine is,
    and what is still out on each job. If one changes, change the other. */
 
+import "../../public/jobcalc.js";
+
 const settled = l => {
   const out = (l && l.out) || 0, back = (l && l.back) || 0, raw = (l && l.consumed) || 0;
   const room = Math.round(Math.max(0, out - back) * 10000) / 10000;
@@ -21,7 +23,9 @@ export function deriveShop(catalog, eventsIn) {
   const units = cat.units || [], stock = cat.stock || [];
   const unitById = new Map(units.map(u => [u.id, u]));
   const resetAt = (cat.settings && cat.settings.dataResetAt) || "";
-  const events = (eventsIn || []).filter(e => !resetAt || String(e.at) >= String(resetAt))
+  /* Entries the office removed (VOID) and merged jobs read the same as on the phones. */
+  const live = globalThis.AMJobCalc ? globalThis.AMJobCalc.effective(cat, eventsIn || []) : (eventsIn || []);
+  const events = live.filter(e => !resetAt || String(e.at) >= String(resetAt))
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 
   const onHand = new Map(), unitAt = new Map(), jobLoad = new Map(), lost = new Map(), received = new Map();

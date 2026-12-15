@@ -986,3 +986,12 @@ button, .btn, .btn-ghost, .btn-alt, [role="button"] { -webkit-tap-highlight-colo
 .inc.dirty { border-color: #c9a227; color: #7a5d00; }
 .jc-tbl td.n, .jc-tbl th.n { text-align: right; }
 .jc-flag { background: rgba(201, 162, 39, 0.12); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+
+/* v114 */
+.pl-where { font-style: normal; font-size: .8em; color: var(--muted, #6b6b6b); margin-left: 6px; }
+.pl-where.ok { color: #1f7a3d; }
+.pl-row.pl-away { opacity: .55; }
+.pl-row[disabled] { cursor: not-allowed; }
+.pl-star { color: #329dbb; }
+.ev-void td, .ev-void { text-decoration: line-through; opacity: .6; }
+.tf-flag { background: #fff4e5; padding: 10px; border-radius: 6px; margin: 8px 0; }
