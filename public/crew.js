@@ -977,7 +977,7 @@
       if ((l.back || 0) > 0.001 || (l.consumed || 0) > 0.001) settled.push(l);
     }
     const w = d.waste.get(jobId) || { bags: 0, trailers: 0 };
-    const bagsPerBin = (S.catalog.settings && S.catalog.settings.bagsPerBin) || 600;
+    const bagsPerBin = (AM.calc && AM.calc.binSettings(S.catalog, 'asbestos').bagsPerBin) || (S.catalog.settings && S.catalog.settings.bagsPerBin) || 600;
     const job = jobById(jobId) || {};
     const type23 = job.division !== 'restoration' && String(job.containment) !== '1';
 
@@ -1027,6 +1027,10 @@
           <button class="chip on" id="wNorm" data-w="normal">Normal</button>
           <button class="chip" id="wHeavy" data-w="heavy">Heavy (wet)</button>
         </div>
+        <div class="waste-kind">
+          <button class="chip on" id="wShop" data-b="shop">Back to the shop bin</button>
+          <button class="chip" id="wSite" data-b="site">Bin on site, not coming back</button>
+        </div>
         <div class="waste-row">
           <label>Bags back<input type="number" id="wBags" inputmode="numeric" min="0" step="1" placeholder="0"></label>
           <label>Trailer loads<input type="number" id="wTrl" inputmode="decimal" min="0" step="0.25" placeholder="0"></label>
@@ -1047,7 +1051,7 @@
           return `<div class="waste-log">
             <div class="waste-log-head">Loads logged on this job</div>
             ${loads.map(e => `<div class="waste-log-row">
-              <span>${e.bags ? esc(qty(e.bags)) + ' bags' : ''}${e.bags && e.trailers ? ' · ' : ''}${e.trailers ? esc(qty(e.trailers)) + ' trailer loads' : ''}${e.weight === 'heavy' ? ' · <strong>heavy</strong>' : ''}</span>
+              <span>${e.bags ? esc(qty(e.bags)) + ' bags' : ''}${e.bags && e.trailers ? ' · ' : ''}${e.trailers ? esc(qty(e.trailers)) + ' trailer loads' : ''}${e.weight === 'heavy' ? ' · <strong>heavy</strong>' : ''}${e.bin === 'site' ? ' · bin on site' : ''}</span>
               <span class="muted small">${e.stream === 'clean' ? 'clean demo' : 'asbestos'} · ${esc(fmtWhen(e.at))}${e.by ? ' · ' + esc(e.by) : ''}${e.edits && e.edits.length ? ' · changed by ' + esc(e.edits[e.edits.length - 1].by || 'someone') : ''}</span>
               <button class="btn-ghost w-edit" data-w="${esc(e.id)}">Edit</button>
             </div>`).join('')}
@@ -1775,6 +1779,17 @@
       wkind.forEach(x => x.classList.toggle('on', x === b));
     });
 
+    /* Shop bin or a bin on site (Jen, 16 Dec). A job with its own bin
+       dropped at the site (Lloydminster) gets that bin's bill on the job, so
+       its waste is logged but left out of the shop bin share. Starts on the
+       shop bin every time, so a site bin is always a choice somebody made. */
+    let bin = 'shop';
+    const bkind = [$('#wShop'), $('#wSite')].filter(Boolean);
+    bkind.forEach(b => b.onclick = () => {
+      bin = b.dataset.b;
+      bkind.forEach(x => x.classList.toggle('on', x === b));
+    });
+
     /* Edit a load (Jen, 11 Dec): a bag logged as asbestos that was clean demo,
        the other way round, the wrong count, or normal and heavy mixed up.
        Recorded as an edit with who and when, so the history still shows what
@@ -1794,6 +1809,10 @@
           <button class="chip ${l.weight === 'normal' ? 'on' : ''}" data-ww="normal">Normal</button>
           <button class="chip ${l.weight === 'heavy' ? 'on' : ''}" data-ww="heavy">Heavy (wet)</button>
         </div>
+        <div class="waste-kind">
+          <button class="chip ${l.bin !== 'site' ? 'on' : ''}" data-wb="shop">Shop bin</button>
+          <button class="chip ${l.bin === 'site' ? 'on' : ''}" data-wb="site">Bin on site</button>
+        </div>
         <div class="grid2">
           <label class="fld">Bags<input id="weBags" type="number" inputmode="numeric" min="0" step="1" value="${esc(l.bags)}"></label>
           <label class="fld">Trailer loads<input id="weTrl" type="number" inputmode="decimal" min="0" step="0.25" value="${esc(l.trailers)}"></label>
@@ -1802,8 +1821,9 @@
           <button class="btn-ghost" onclick="AM.closeModal()">Cancel</button></div>
         <button class="btn-ghost wide" id="weDel">This load was logged by mistake, take it off</button>
       `, el => {
-        let st = l.stream, wt = l.weight;
-        const sc = $$('[data-s]', el), wc = $$('[data-ww]', el);
+        let st = l.stream, wt = l.weight, bn = l.bin === 'site' ? 'site' : 'shop';
+        const sc = $$('[data-s]', el), wc = $$('[data-ww]', el), bc = $$('[data-wb]', el);
+        bc.forEach(c => c.onclick = () => { bn = c.dataset.wb; bc.forEach(x => x.classList.toggle('on', x === c)); });
         sc.forEach(c => c.onclick = () => { st = c.dataset.s; sc.forEach(x => x.classList.toggle('on', x === c)); });
         wc.forEach(c => c.onclick = () => { wt = c.dataset.ww; wc.forEach(x => x.classList.toggle('on', x === c)); });
         $('#weGo', el).onclick = async () => {
@@ -1811,8 +1831,8 @@
           const trailers = parseFloat($('#weTrl', el).value) || 0;
           if (!bags && !trailers) { AM.toast('A load needs bags or trailer loads. To take it off, use the button below.', 'warn'); return; }
           if (trailers > 0 && !(bags > 0)) { AM.toast('A trailer load needs a rough bag count too. A few bags can go in a truck without a trailer, but a trailer is never empty. Put about how many bags.', 'warn'); $('#weBags', el).focus(); return; }
-          if (bags === l.bags && trailers === l.trailers && st === l.stream && wt === l.weight) { AM.closeModal(); return; }
-          await AM.record({ type: 'WASTE_EDIT', wasteId: l.id, jobId, bags, trailers, stream: st, weight: wt });
+          if (bags === l.bags && trailers === l.trailers && st === l.stream && wt === l.weight && bn === (l.bin === 'site' ? 'site' : 'shop')) { AM.closeModal(); return; }
+          await AM.record({ type: 'WASTE_EDIT', wasteId: l.id, jobId, bags, trailers, stream: st, weight: wt, bin: bn });
           AM.closeModal();
           AM.toast('Load changed. Dispatch gets the new numbers.');
         };
@@ -1838,8 +1858,8 @@
       // Emptied before the record, so the redraw that follows does not put the
       // last load back into the boxes and invite it being logged twice.
       AM.clearTyped(bagEl); AM.clearTyped(trlEl);
-      await AM.record({ type: 'WASTE', jobId, bags, trailers, stream, weight });
-      AM.toast((stream === 'clean' ? 'Clean demo' : 'Asbestos') + (weight === 'heavy' ? ', heavy,' : '') + ' logged: ' +
+      await AM.record({ type: 'WASTE', jobId, bags, trailers, stream, weight, bin });
+      AM.toast((stream === 'clean' ? 'Clean demo' : 'Asbestos') + (weight === 'heavy' ? ', heavy,' : '') + (bin === 'site' ? ' (bin on site)' : '') + ' logged: ' +
         [bags ? bags + ' bags' : '', trailers ? qty(trailers) + ' trailer loads' : ''].filter(Boolean).join(', ') + '. Dispatch is told.');
     };
   };

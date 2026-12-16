@@ -416,7 +416,7 @@
       case 'LOST_NOTE': return `chased ${nm(e.itemId)}: ${e.note || ''}`;
       case 'FOUND': return `found ${nm(e.itemId)}${e.note ? ' · ' + e.note : ''}`;
       case 'WRITEOFF': return `wrote off ${nm(e.itemId)} · ${e.note || ''}`;
-      case 'WASTE': return `logged ${e.bags || 0} bags${e.trailers ? ' and ' + qty(e.trailers) + ' trailer loads' : ''} of ${e.stream === 'clean' ? 'clean demolition' : 'asbestos'} waste off ${jobLabel(e.jobId)}`;
+      case 'WASTE': return `logged ${e.bags || 0} bags${e.trailers ? ' and ' + qty(e.trailers) + ' trailer loads' : ''} of ${e.stream === 'clean' ? 'clean demolition' : 'asbestos'} waste off ${jobLabel(e.jobId)}${e.bin === 'site' ? ', into the bin on site' : ''}`;
       case 'REPAIR': return `put ${nm(e.itemId)} out of service: ${e.note || 'no note'}`;
       case 'REPAIR_NOTE': return `added a note on ${nm(e.itemId)}: ${e.note || ''}`;
       case 'FIXED': return `put ${nm(e.itemId)} back in service${e.note ? ' · ' + e.note : ''}`;
@@ -469,6 +469,7 @@
           <button class="btn" id="shDl">Download this list</button>
           <a class="btn-ghost" href="#/sheet">Bring a filled-in sheet back in</a>
           <a class="btn" href="#/receipt">Stock in from a packing slip or receipt</a>
+          <a class="btn-ghost" href="#/prices">Prices from a sheet</a>
           <a class="btn-ghost" href="#/add">Add a material</a>
           <a class="btn-ghost" href="#/labels?kind=shelf&from=shelf">Print the material stickers</a>
         </div>
@@ -1211,7 +1212,7 @@
   function jobCostPanel(j) {
     if (!AM.calc) return '';
     const c = AM.calc.jobCost(S.catalog, S.events, j.id);
-    if (!c.lines.length) return '';
+    if (!c.lines.length) return c.disposal && c.disposal.anyBags ? disposalPanel(c) : '';
     return `<h4 class="grp">Shop material cost for the budget</h4>
       <p class="${c.final ? '' : 'warn-text'}"><strong>${c.final
         ? `Final. Checked in at teardown ${esc(fmtWhen(c.finalAt))}${c.finalBy ? ' by ' + esc(c.finalBy) : ''}.`
@@ -1231,7 +1232,28 @@
           <td class="n">${esc(qty(l.issued))}</td><td class="n">${esc(qty(l.returned))}</td><td class="n">${esc(qty(l.net))}</td>
           <td class="n">${l.noCost ? '<span class="bad-text">none</span>' : money(l.unitCost)}</td><td class="n">${money(l.netCost)}</td></tr>`).join('')}
       </tbody></table></details>
+      ${c.disposal && c.disposal.anyBags ? disposalPanel(c) : ''}
       <button class="btn-ghost jc-dl" data-id="${esc(j.id)}">Download the cost report</button>`;
+  }
+
+  /* DISPOSAL SHARE (Jen, 16 Dec). The job's share of the shop bin, by waste
+     type, beside the material. Final at teardown the same way. For the
+     budget, not a bill: no job gets its own bin bill. */
+  function disposalPanel(c) {
+    const d = c.disposal;
+    const name = k => k === 'clean' ? 'Clean demo' : 'Asbestos';
+    const rows = ['asbestos', 'clean'].map(k => ({ k, x: d.streams[k] })).filter(r => r.x.bags > 0 || r.x.siteLoads);
+    return `<h4 class="grp">Disposal share for the budget</h4>
+      <p class="${c.final ? '' : 'warn-text'}"><strong>${c.final ? 'Final, with the material.' : 'Not final. Bags logged so far, until the demob is finalized.'}</strong></p>
+      <p class="muted small">Bags that came back to the shop bin, divided by the bags in a full bin, times what a full bin costs to haul. Before GST. A share of the shop bin, for the budget, not a bill to enter.</p>
+      ${d.missing.length ? `<div class="jc-flag"><strong>Bin not set:</strong> ${d.missing.map(name).join(' and ')}. Set what a full bin costs and how many bags fill it in <a href="#/bins">Waste bins</a> and this costs itself.</div>` : ''}
+      <table class="tbl jc-tbl"><thead><tr><th>Waste type</th><th class="n">Bags to shop bin</th><th class="n">Part of a bin</th><th class="n">Full bin</th><th class="n">Share</th></tr></thead><tbody>
+        ${rows.map(({ k, x }) => `<tr><td><strong>${name(k)}</strong>${x.heavyBags && x.heavyAs !== 1 ? `<div class="line-id">${esc(qty(x.heavyBags))} heavy, counted as ${esc(qty(x.heavyAs))} each</div>` : ''}${x.siteLoads ? `<div class="line-id">${esc(qty(x.siteBags))} bags into the bin on site, left out (that bill goes on the job)</div>` : ''}</td>
+          <td class="n">${esc(qty(x.bags))}</td><td class="n">${x.binShare != null ? Math.round(x.binShare * 1000) / 10 + '%' : '—'}</td>
+          <td class="n">${x.set ? money(x.binCost) + '<div class="line-id">' + esc(qty(x.bagsPerBin)) + ' bags</div>' : '<span class="bad-text">not set</span>'}</td>
+          <td class="n"><b>${x.share != null ? money(x.share) : '—'}</b></td></tr>`).join('')}
+        <tr><td><strong>Total</strong></td><td></td><td></td><td></td><td class="n"><b>${money(d.total)}</b></td></tr>
+      </tbody></table>`;
   }
 
   function jobCostCSV(j) {
@@ -1243,6 +1265,16 @@
     for (const l of c.lines) lines.push([l.budgetLine || '(not matched)', l.name, l.itemId, l.issued, l.returned, l.net, l.unitCost, l.issuedCost, l.returnedCost, l.netCost,
       l.noCost ? 'no cost loaded' : l.priceToday ? "today's price" : ''].map(cell).join(','));
     lines.push(['Total', '', '', '', '', '', '', c.totals.issuedCost, c.totals.returnedCost, c.totals.netCost, ''].map(cell).join(','));
+    if (c.disposal && c.disposal.anyBags) {
+      lines.push('');
+      lines.push(['Disposal share', 'Waste type', 'Bags to shop bin', 'Bags into a bin on site', 'Bags in a full bin', 'Full bin cost', 'Share', c.final ? 'final' : 'not final'].map(cell).join(','));
+      for (const k of ['asbestos', 'clean']) {
+        const x = c.disposal.streams[k];
+        if (!(x.bags > 0) && !x.siteLoads) continue;
+        lines.push(['', k === 'clean' ? 'Clean demo' : 'Asbestos', x.bags, x.siteBags, x.bagsPerBin || '', x.binCost || '', x.share == null ? 'bin not set' : x.share, ''].map(cell).join(','));
+      }
+      lines.push(['', 'Total', '', '', '', '', c.disposal.total, ''].map(cell).join(','));
+    }
     const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -1320,7 +1352,7 @@
     const w = d.waste.get(j.id) || { bags: 0, trailers: 0 };
     const asb = w.asbestos || { bags: w.bags, trailers: w.trailers };
     const cln = w.clean || { bags: 0, trailers: 0 };
-    const bagsPerBin = (S.catalog.settings && S.catalog.settings.bagsPerBin) || 600;
+    const bagsPerBin = (AM.calc && AM.calc.binSettings(S.catalog, 'asbestos').bagsPerBin) || (S.catalog.settings && S.catalog.settings.bagsPerBin) || 600;
     const ph = window.SOP.phase(j.division, j.phase);
     const cont = window.SOP.containment[String(j.containment)];
     const type3 = j.division !== 'restoration' && String(j.containment) === '3';
@@ -1762,7 +1794,11 @@
         if (!isFinite(q) || q <= 0) { AM.toast('How many arrived?', 'warn'); return; }
         const c = parseFloat($('#rvCost', el).value);
         await AM.record({ type: 'RECEIVE', itemId: s.id, qty: q, unitCost: isFinite(c) ? c : undefined });
-        if (isFinite(c)) { s.price = c; await AM.saveCatalog(); }
+        /* A price held from the price sheet (Jen, 16 Dec) is not moved by a
+           delivery. Paying more shows on Prices from a sheet, to ask for a credit. */
+        const pr = isFinite(c) ? (AM.setPaidPrice ? AM.setPaidPrice(s, c) : (s.price = c, { set: true })) : { set: false };
+        if (pr.set) await AM.saveCatalog();
+        if (pr.over) AM.toast(`Paid ${AM.money(c)}, more than our price of ${AM.money(pr.held)}. Listed under Prices from a sheet, to ask for a credit.`, 'warn');
         AM.closeModal();
         AM.toast(`${AM.qtyLabel(s, q)} added. The shelf now shows ${AM.qtyLabel(s, AM.shelfOf ? AM.shelfOf(s.id) : AM.derive().onHand.get(s.id))}.`);
         if (after) after();
@@ -3616,6 +3652,8 @@
         <p class="muted">The tabs along the top are the work. Everything that gets set up once lives here.</p>
         <div class="setup-links">
           <a class="setup-link" href="#/sheet"><strong>The shelf, as a spreadsheet</strong><span>out to Excel and back in again</span></a>
+          <a class="setup-link" href="#/prices"><strong>Prices from a sheet</strong><span>every price at once, with the day it takes effect</span></a>
+          <a class="setup-link" href="#/bins"><strong>Waste bins</strong><span>what a full bin costs, bags in a bin, true-up from the real bill</span></a>
           <a class="setup-link" href="#/labels"><strong>Printable labels</strong><span>QR stickers for machines and shelf edges</span></a>
           <a class="setup-link ${S.conn.jobtread ? 'done' : ''}" href="#/link"><strong>JobTread</strong>
             <span>${S.conn.jobtread ? 'connected, and job matching' : 'not connected yet'}</span></a>

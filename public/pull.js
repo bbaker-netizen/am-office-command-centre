@@ -182,7 +182,7 @@
   async function setMatch(key, m) {
     S.catalog.settings = S.catalog.settings || {};
     S.catalog.settings.mobMap = { ...(S.catalog.settings.mobMap || {}), [key]: { ...m, by: S.me, at: AM.nowISO() } };
-    await AM.saveCatalog();
+    return await AM.saveCatalog();
   }
 
   /* Takes a saved match away, so the line goes back to the app's guess (or
@@ -195,10 +195,11 @@
     await AM.saveCatalog();
   }
 
+  const oneLabel = m => m.group ? `any ${m.group}, scan the one that goes`
+    : (stockById(m.itemId) ? `${stockById(m.itemId).name} (${m.itemId})` : m.itemId);
   const matchLabel = m => !m ? 'not matched yet'
     : m.skip ? 'not kept in the app, tick it off by hand'
-    : m.group ? `any ${m.group}, scan the one that goes`
-    : (stockById(m.itemId) ? `${stockById(m.itemId).name} (${m.itemId})` : m.itemId);
+    : [m, ...(m.also || [])].map(oneLabel).join(', also ');
 
   /* ------------------------------------------------------------- per job --- */
 
@@ -228,19 +229,32 @@
        singles. And a line nobody had matched yet saw nothing at all. Now a box
        line reads its singles in boxes, and an unmatched line takes something
        that went out with a name close enough to its own. */
-    const keyOf = mt => {
+    /* Jen, 16 Dec (Aspen 26-20228): a line picked under "Sent through
+       Mobilize, not on a line yet" said saved and the item stayed there. Two
+       reasons. The line counted in the sheet's unit (boxes) while what went out
+       counts in singles, so a box line took 2 singles out of 100 and left the
+       rest sitting there. And a line already full (pulled by hand, then also
+       scanned in Mobilize) had no room, so nothing moved. Now the sheet's unit
+       is read the same way the pull is (sheetToShelf), and anything over what
+       a line asked for is shown on that line as extra, not left unplaced. */
+    const keyOf = (mt, l) => {
       if (mt.group) return { k: 'g:' + mt.group, per: 1 };
       const u = unitById(mt.itemId);
       if (u) return { k: 'g:' + (u.group || ''), per: 1 };
-      const it = stockById(mt.itemId);
+      const cv = l ? sheetToShelf(l, mt.itemId, 1) : { itemId: mt.itemId, qty: 1 };
+      const it = stockById(cv.itemId);
       const single = it && AM.boxOpensInto ? AM.boxOpensInto(it) : null;
-      return single ? { k: 's:' + single.id, per: Number(it.packSize) || 1 } : { k: 's:' + mt.itemId, per: 1 };
+      const per = Number(cv.qty) > 0 ? Number(cv.qty) : 1;
+      return single ? { k: 's:' + single.id, per: per * (Number(it.packSize) || 1) } : { k: 's:' + cv.itemId, per };
     };
+    /* A line can answer more than one shop item (picked under Sent through
+       Mobilize when the line already had its own match): mt.also. */
+    const keysOf = (mt, l) => [mt, ...((mt && mt.also) || [])].filter(x => x && (x.group || x.itemId)).map(x => keyOf(x, l));
     const out = new Map();
     const take = (l, k, per) => {
       const have = pool.get(k) || 0;
       if (!(have > 0)) return false;
-      const t = Math.min(have / per, Math.max(0, l.want - l.got));
+      const t = Math.min(have / per, Math.max(0, l.want - l.got - (out.get(l.key) || 0)));
       if (t > 0) { out.set(l.key, (out.get(l.key) || 0) + Math.round(t * 10000) / 10000); pool.set(k, have - t * per); return true; }
       return false;
     };
@@ -249,8 +263,9 @@
       const mt = matchOf(l);
       if (mt && mt.skip) continue;
       if (!mt) { unmatched.push(l); continue; }     // a guess counts too: the scan names the exact item
-      const { k, per } = keyOf(mt);
-      if (!take(l, k, per) && mt.guess) unmatched.push(l);   // a guess that found nothing gives way to a name match
+      let took = false;
+      for (const { k, per } of keysOf(mt, l)) if (take(l, k, per)) took = true;
+      if (!took && mt.guess) unmatched.push(l);   // a guess that found nothing gives way to a name match
     }
     for (const l of unmatched) {
       let best = null, sc = 0;
@@ -259,7 +274,26 @@
         const v = score(l.name, names.get(k));
         if (v > sc) { sc = v; best = k; }
       }
-      if (best && sc >= 0.5) take(l, best, 1);
+      /* Taken in the line's own unit too: a box line that finds rolls by
+         name reads 36 rolls as 2 boxes, not 2 rolls (Aspen). */
+      if (best && sc >= 0.5) {
+        const kk = best.startsWith('s:') ? keyOf({ itemId: best.slice(2) }, l) : null;
+        take(l, best, kk && kk.k === best ? kk.per : 1);
+      }
+    }
+    /* What is still in the pool but belongs to a line somebody matched by
+       hand is extra on that line (more went than the list asked for), not
+       "not on a line yet". A guess does not claim extra. */
+    out.over = new Map();
+    for (const l of lines) {
+      const mt = matchOf(l);
+      if (!mt || mt.skip || mt.guess) continue;
+      for (const { k, per } of keysOf(mt, l)) {
+        const have = pool.get(k) || 0;
+        if (!(have > 0.0001)) continue;
+        out.over.set(l.key, Math.round(((out.over.get(l.key) || 0) + have / per) * 10000) / 10000);
+        pool.set(k, 0);
+      }
     }
     out.left = [...pool.entries()].filter(([, n]) => n > 0.0001).map(([k, n]) => ({ key: k, qty: Math.round(n * 10000) / 10000, name: names.get(k) }));
     return out;
@@ -435,6 +469,7 @@
             ${!p.sent && !full && !(mt && mt.skip) ? `<button class="linkish pl-qty" data-key="${esc(l.key)}">Change how many</button>` : ''}</div>
           ${gone && !full ? `<div class="muted small">${esc(qty(gone))} already sent to the job</div>` : ''}
           ${viaMob ? `<div class="muted small">${esc(qty(viaMob))} already sent through Mobilize</div>` : ''}
+          ${p.js.mob.over && p.js.mob.over.get(l.key) ? `<div class="muted small warn-text">${esc(qty(p.js.mob.over.get(l.key)))} more went through Mobilize than this line asked for</div>` : ''}
           ${mt && mt.skip && mt.asked ? `<div class="muted small">Office asked to set it up: ${esc(mt.asked.what)}</div>` : ''}
           <div class="muted small ${!mt ? 'warn-text' : ''}">${esc(matchLabel(mt))}${mt && mt.guess ? ' · a guess, check it' : ''}
             <button class="linkish pl-match" data-key="${esc(l.key)}">${mt ? 'Change' : 'Match it'}</button></div>
@@ -587,9 +622,21 @@
     $$('.pl-mobmatch').forEach(sel => sel.onchange = async () => {
       if (!sel.value) return;
       const k = sel.dataset.k;
-      await setMatch(sel.value, k.startsWith('g:') ? { group: k.slice(2) } : { itemId: k.slice(2) });
-      AM.toast('Matched. The list counts it now.');
-      AM.render();
+      const pick = k.startsWith('g:') ? { group: k.slice(2) } : { itemId: k.slice(2) };
+      /* A line that already has its own match keeps it, and this item is
+         added beside it (also). It used to replace the line's own match, which
+         pushed that item onto this list instead. */
+      const saved = ((S.catalog.settings || {}).mobMap || {})[sel.value];
+      const sameAs = (a, b) => a && b && ((a.group && a.group === b.group) || (a.itemId && a.itemId === b.itemId));
+      let m = pick;
+      if (saved && !saved.skip && (saved.group || saved.itemId) && !sameAs(saved, pick)) {
+        const also = (saved.also || []).filter(x => !sameAs(x, pick));
+        const { by, at, ...keep } = saved;
+        m = { ...keep, also: [...also, pick] };
+      }
+      const ok = await setMatch(sel.value, m);
+      if (ok) AM.toast('Matched. The list counts it now.');
+      AM.render({ force: true });
     });
 
     $$('.pl-undo').forEach(b => b.onclick = async () => {

@@ -330,7 +330,7 @@
       const plan = buildSave(rc.rows, rc.head, stock(), { nextTag: AM.nextTag, ...confirmed });
       const now = AM.nowISO();
       if (plan.newItems.length) S.catalog.stock.push(...plan.newItems.map(x => ({ ...x, addedBy: S.me || '', addedAt: now })));
-      for (const p of plan.prices) { const it = itemOf(p.id); if (it) it.price = p.price; }
+      for (const p of plan.prices) { const it = itemOf(p.id); if (it) { if (AM.setPaidPrice) AM.setPaidPrice(it, p.price); else it.price = p.price; } }
       for (const l of plan.learn) {
         const it = itemOf(l.id); if (!it) continue;
         const names = (it.receiptNames || []).filter(n => normText(n) !== normText(l.text));

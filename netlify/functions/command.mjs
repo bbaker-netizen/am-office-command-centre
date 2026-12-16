@@ -287,7 +287,7 @@ async function readJobCost(s, q) {
     job: { number: job.number || "", name: job.name || "", jobtreadId: job.jobtreadId || null, address: job.address || "" },
     ...c,
     waste: { asbestos: w.totals.asbestos, clean: w.totals.clean },
-    note: "Canadian dollars before GST. Shop stock, already paid for: budget comparison only, never a bill."
+    note: "Canadian dollars before GST. Shop stock, already paid for, and each job's share of the shop waste bin: budget comparison only, never a bill."
   };
 }
 
