@@ -1070,7 +1070,7 @@ function withCost(e) {
   if (e.type !== 'ISSUE' || e.unitCost != null || !e.itemId) return e;
   const it = ((S.catalog && S.catalog.stock) || []).find(x => x.id === e.itemId);
   if (!it) return e;
-  const c = window.AMJobCalc ? AMJobCalc.unitCostNow(it) : (Number(it.price) > 0 ? Number(it.price) : null);
+  const c = window.AMJobCalc ? AMJobCalc.unitCostNow(it, e.at || nowISO()) : (Number(it.price) > 0 ? Number(it.price) : null);
   return c == null ? { ...e, noCost: true } : { ...e, unitCost: c };
 }
 
@@ -1451,6 +1451,9 @@ async function sync(opts = {}) {
     // The catalog goes up last, on the freshly pulled revision, which is what
     // turns "somebody else saved first" from a dead end into a retry that
     // works. It keeps trying every sync until it lands.
+    /* A price from the price sheet that was waiting for its date moves
+       across once the date comes (Jen, 16 Dec). Office phones only. */
+    if (S.isOffice && AM.promotePrices && AM.promotePrices()) S.catalogDirty = true;
     if (S.catalogDirty) await saveCatalog({ quiet: true });
   } catch (e) {
     S.online = false;
@@ -1856,7 +1859,7 @@ const OFFICE_TABS = [
 ];
 
 // Reachable, and part of the office, but never on the bar.
-const SETTINGS_ROUTES = ['#/setup', '#/labels', '#/link', '#/add', '#/sheet', '#/receipt'];
+const SETTINGS_ROUTES = ['#/setup', '#/labels', '#/link', '#/add', '#/sheet', '#/receipt', '#/prices', '#/bins'];
 
 const OFFICE_ROUTES = new Set([...OFFICE_TABS.map(t => t[0]), ...SETTINGS_ROUTES]);
 AM.isOffice = r => OFFICE_ROUTES.has(r);
@@ -2150,7 +2153,7 @@ function reportProblem(err, where) {
     reported.add(key); lastReport = Date.now();
     fetch('/api/sync?report=1', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ message, where: String(where || '') + (err && err.stack ? ' | ' + String(err.stack).split('\n').slice(0, 3).join(' / ') : ''),
-        route: location.hash, app: 'am-inv-v114', device: navigator.userAgent.slice(0, 120) }) }).catch(() => {});
+        route: location.hash, app: 'am-inv-v115', device: navigator.userAgent.slice(0, 120) }) }).catch(() => {});
   } catch (e) {}
 }
 AM.reportProblem = reportProblem;

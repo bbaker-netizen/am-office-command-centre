@@ -79,16 +79,18 @@
       if (e.jobId !== jobId) continue;
       if (e.type === 'WASTE') {
         loads.set(e.id, {
-          id: e.id, at: e.at, by: e.by || '',
+          id: e.id, at: e.at, by: e.by || '', jobId: e.jobId,
           stream: e.stream === 'clean' ? 'clean' : 'asbestos',
           weight: e.weight === 'heavy' ? 'heavy' : 'normal',
           bags: Number(e.bags) || 0, trailers: Number(e.trailers) || 0,
+          bin: e.bin === 'site' ? 'site' : 'shop',
           edits: []
         });
       } else if (e.type === 'WASTE_EDIT' && loads.has(e.wasteId)) {
         const l = loads.get(e.wasteId);
         if (e.remove) { l.removed = { at: e.at, by: e.by || '' }; continue; }
-        l.edits.push({ at: e.at, by: e.by || '', was: { stream: l.stream, weight: l.weight, bags: l.bags, trailers: l.trailers } });
+        l.edits.push({ at: e.at, by: e.by || '', was: { stream: l.stream, weight: l.weight, bags: l.bags, trailers: l.trailers, bin: l.bin } });
+        if (e.bin) l.bin = e.bin === 'site' ? 'site' : 'shop';
         if (e.stream) l.stream = e.stream === 'clean' ? 'clean' : 'asbestos';
         if (e.weight) l.weight = e.weight === 'heavy' ? 'heavy' : 'normal';
         if (e.bags != null) l.bags = Number(e.bags) || 0;
@@ -96,11 +98,12 @@
       }
     }
     const live = [...loads.values()].filter(l => !l.removed);
-    const blank = () => ({ bags: 0, trailers: 0, heavyBags: 0, heavyTrailers: 0, heavy: false, loads: 0 });
+    const blank = () => ({ bags: 0, trailers: 0, heavyBags: 0, heavyTrailers: 0, heavy: false, loads: 0, siteBags: 0 });
     const totals = { asbestos: blank(), clean: blank() };
     for (const l of live) {
       const t = totals[l.stream];
       t.bags += l.bags; t.trailers += l.trailers; t.loads++;
+      if (l.bin === 'site') t.siteBags += l.bags;
       if (l.weight === 'heavy') { t.heavy = true; t.heavyBags += l.bags; t.heavyTrailers += l.trailers; }
     }
     for (const k of ['asbestos', 'clean']) { totals[k].bags = r2(totals[k].bags); totals[k].trailers = r2(totals[k].trailers); }
@@ -111,6 +114,93 @@
       lastAt: live.reduce((m, l) => (l.at > m ? l.at : m), ''),
       lastBy: (live.slice().sort(byAt).pop() || {}).by || ''
     };
+  }
+
+  /* ------------------------------------------------- disposal share
+
+     Jen, 16 Dec: bags brought back to the shop go in A&M's own bin, and the
+     bin is only hauled when it is full, so one bin bill can cover 20 jobs. No
+     job gets its own bill, so each job carries its share:
+
+        the job's bags / bags in a full bin x what a full bin costs to haul
+
+     for each waste type, before GST. The two numbers are set in the office
+     (settings.bins). A heavy (wet) bag can count as more than one bag
+     (settings.bins[type].heavyAs, 1 until the office sets it), since a full
+     bin is partly a weight limit. Loads that went into a bin on site
+     (bin: 'site', the Lloydminster kind) are listed but left out: that bin's
+     bill goes on the job by itself. Like the shop material, it is for the
+     budget, not a bill to enter. */
+  const STREAMS = ['asbestos', 'clean'];
+  function binSettings(catalog, stream) {
+    const st = (catalog && catalog.settings) || {};
+    const b = (st.bins && st.bins[stream]) || {};
+    const per = Number(b.bagsPerBin) > 0 ? Number(b.bagsPerBin)
+      : (stream === 'asbestos' && st.bagsPerBinConfirmed && Number(st.bagsPerBin) > 0 ? Number(st.bagsPerBin) : 0);
+    const heavyAs = Number(b.heavyAs) > 0 ? Number(b.heavyAs) : 1;
+    const cost = Number(b.cost) > 0 ? Number(b.cost) : 0;
+    return { cost, bagsPerBin: per, heavyAs, set: cost > 0 && per > 0, perBag: cost > 0 && per > 0 ? r4(cost / per) : null };
+  }
+  const counted = (l, heavyAs) => (Number(l.bags) || 0) * (l.weight === 'heavy' ? heavyAs : 1);
+
+  function disposalOf(catalog, events, jobId) {
+    const w = wasteOf(events, jobId, catalog);
+    const out = { streams: {}, total: 0, anyBags: false, missing: [] };
+    for (const k of STREAMS) {
+      const b = binSettings(catalog, k);
+      const shop = w.loads.filter(l => l.stream === k && l.bin !== 'site');
+      const site = w.loads.filter(l => l.stream === k && l.bin === 'site');
+      const bags = r2(shop.reduce((n, l) => n + (Number(l.bags) || 0), 0));
+      const heavyBags = r2(shop.filter(l => l.weight === 'heavy').reduce((n, l) => n + (Number(l.bags) || 0), 0));
+      const countedBags = r2(shop.reduce((n, l) => n + counted(l, b.heavyAs), 0));
+      const share = b.set ? r2(countedBags / b.bagsPerBin * b.cost) : null;
+      out.streams[k] = { bags, heavyBags, countedBags, siteBags: r2(site.reduce((n, l) => n + (Number(l.bags) || 0), 0)),
+        siteLoads: site.length, binCost: b.cost, bagsPerBin: b.bagsPerBin, heavyAs: b.heavyAs, set: b.set,
+        binShare: b.bagsPerBin > 0 ? r4(countedBags / b.bagsPerBin) : null, share };
+      if (bags > 0 || site.length) out.anyBags = true;
+      if (bags > 0 && !b.set) out.missing.push(k);
+      if (share) out.total += share;
+    }
+    out.total = r2(out.total);
+    return out;
+  }
+
+  /* TRUE-UP (Jen, 16 Dec). When the shop bin is hauled and the real bill is
+     in, the office enters it (settings.bins[type].pickups: date, cost, and
+     the bag count if somebody knows it). The bags in that bin are the shop
+     bags of that type logged after the last pickup, up to the day of this
+     one, across every job. What it came to per bag sits next to what the
+     setting works out at, so the bin cost can be moved toward the truth. */
+  function binPickups(catalog, events, stream) {
+    const b = binSettings(catalog, stream);
+    const st = (catalog && catalog.settings) || {};
+    const list = (((st.bins || {})[stream] || {}).pickups || []).slice()
+      .filter(p => p && p.date && Number(p.cost) > 0)
+      .sort((a, c) => String(a.date).localeCompare(String(c.date)));
+    const jobs = [...new Set((events || []).filter(e => e.type === 'WASTE' && e.jobId).map(e => e.jobId))];
+    const merged = mergeMap(catalog);
+    const loads = [];
+    const seenJobs = new Set();
+    for (const j of jobs) {
+      const id = merged.get(j) || j;
+      if (seenJobs.has(id)) continue;
+      seenJobs.add(id);
+      for (const l of wasteOf(events, id, catalog).loads) if (l.stream === stream && l.bin !== 'site') loads.push(l);
+    }
+    let prev = '';
+    const rows = list.map(p => {
+      const day = String(p.date).slice(0, 10);
+      const inBin = loads.filter(l => String(l.at).slice(0, 10) > prev && String(l.at).slice(0, 10) <= day);
+      const logged = r2(inBin.reduce((n, l) => n + counted(l, b.heavyAs), 0));
+      const bags = Number(p.bags) > 0 ? Number(p.bags) : logged;
+      prev = day;
+      return { date: day, cost: r2(p.cost), bags, logged, bagsTyped: Number(p.bags) > 0, jobs: new Set(inBin.map(l => l.jobId)).size,
+        perBag: bags > 0 ? r2(p.cost / bags) : null, by: p.by || '', note: p.note || '' };
+    });
+    const priced = rows.filter(r => r.perBag != null);
+    const avg = priced.length ? r2(priced.reduce((n, r) => n + r.cost, 0) / priced.reduce((n, r) => n + r.bags, 0)) : null;
+    const sinceLast = r2(loads.filter(l => String(l.at).slice(0, 10) > prev).reduce((n, l) => n + counted(l, b.heavyAs), 0));
+    return { stream, setting: b, rows, avgPerBag: avg, sinceLast };
   }
 
   /* What goes on the garbage pickup task in JobTread. Every person on the job
@@ -189,8 +279,14 @@
        already went out at the old price (item.priceFixes). */
     const fixed = (e, c) => {
       const it = stock.get(e.itemId);
+      /* Jen, 16 Dec: a price from the price sheet can take effect from a date
+         (f.since, usually 1 January). Only what went out from that day on is
+         re-costed. No since: everything up to the fix, as before. */
       for (const f of (it && it.priceFixes) || []) {
-        if (Math.abs(Number(f.from) - c) < 0.005 && String(e.at) <= String(f.at)) return Number(f.to);
+        if (Math.abs(Number(f.from) - c) >= 0.005) continue;
+        if (f.at && String(e.at) > String(f.at)) continue;
+        if (f.since && String(e.at).slice(0, 10) < String(f.since).slice(0, 10)) continue;
+        return Number(f.to);
       }
       return c;
     };
@@ -274,17 +370,22 @@
         notMatched: out.filter(l => !l.budgetLine).map(l => ({ itemId: l.itemId, name: l.name }))
       },
       machinesOut: [...unitsOut.entries()].map(([id, n]) => ({ unitId: id, name: (units.get(id) || {}).name || id, times: n })),
+      disposal: disposalOf(cat, events, jobId),
       lastMovementAt: lastAt || null
     };
   }
 
   /* The cost an item goes out at, attached when the movement is recorded:
      the last price paid (what Arrived or a receipt set). */
-  function unitCostNow(item) {
+  function unitCostNow(item, at) {
+    /* A price loaded ahead of its date (item.pricePending, Jen 16 Dec) is the
+       cost from that day on, even before an office phone moves it across. */
+    const p = item && item.pricePending;
+    if (p && at && Number(p.price) > 0 && String(at).slice(0, 10) >= String(p.since).slice(0, 10)) return r4(p.price);
     return item && Number(item.price) > 0 ? r4(item.price) : null;
   }
 
-  const api = { effective, voidState, mergeMap, wasteOf, wasteTaskText, mergeTaskDescription, jobCost, unitCostNow, BLOCK_START, BLOCK_END };
+  const api = { effective, voidState, mergeMap, wasteOf, disposalOf, binPickups, binSettings, wasteTaskText, mergeTaskDescription, jobCost, unitCostNow, BLOCK_START, BLOCK_END };
   root.AMJobCalc = api;
   if (root.AM) root.AM.calc = api;
 })(typeof window !== 'undefined' ? window : globalThis);
