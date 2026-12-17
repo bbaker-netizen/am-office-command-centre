@@ -28,7 +28,7 @@
    app has to be installed to the home screen and why the pending count is on
    every screen. */
 
-const VERSION = "am-inv-v115";
+const VERSION = "am-inv-v116";
 const SHELL = [
   "./",
   "./index.html",
@@ -45,6 +45,7 @@ const SHELL = [
   "./office.js",
   "./receipt.js",
   "./prices.js",
+  "./pickup.js",
   "./tour.js",
   "./seed.json",
   "./seed.js",

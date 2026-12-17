@@ -923,7 +923,7 @@
   /* The units a material can be pulled by. The code is what the price list
      and the supplier use; the word is what the crew read on the sticker. */
   const UNIT_CHOICES = [['EA', 'each'], ['BX', 'box'], ['CS', 'case'], ['RL', 'roll'], ['PR', 'pair'],
-    ['PK', 'pack'], ['BG', 'bag'], ['GL', 'jug'], ['PL', 'pail'], ['BALE', 'bale'], ['CT', 'carton']];
+    ['PK', 'pack'], ['BG', 'bag'], ['GL', 'jug'], ['PL', 'pail'], ['BALE', 'bale'], ['CT', 'carton'], ['FT', 'foot']];
   function unitOptions(chosen) {
     const c = String(chosen || 'EA').toUpperCase();
     const list = UNIT_CHOICES.some(([k]) => k === c) ? UNIT_CHOICES : UNIT_CHOICES.concat([[c, AM.uomWord(c, 1) || c.toLowerCase()]]);

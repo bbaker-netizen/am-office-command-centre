@@ -10,6 +10,9 @@ import handler from "../netlify/functions/assistant.mjs";
 import { allowedAddress, readThread, markClashes, CAL_SCOPE } from "../netlify/functions/_gmail.mjs";
 import { runFor } from "../netlify/functions/assistant.mjs";
 import inboxHandler, { inboxCallback } from "../netlify/functions/inbox.mjs";
+/* Check-in emails are off for everyone since 17 Dec unless CHECKIN_EMAILS=on. */
+process.env.CHECKIN_EMAILS = "on";
+
 
 let n = 0; const ok = m => { n++; console.log("ok", m); };
 const T = "2026-11-16";

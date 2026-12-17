@@ -305,6 +305,15 @@ export function draftsOn(u, settings) {
   return !off.includes(String((u && u.email) || "").toLowerCase());
 }
 
+/* The check-in emails (7:00, noon and 5:00) are off for everyone since
+   17 Dec 2026 (Craig). The check-ins still run and show on My day, and the
+   half-hour mail sort carries on; only the emails stop. Set CHECKIN_EMAILS=on
+   in Netlify to bring them back, after which each person's own "Email me each
+   check-in" box on My day decides for them again. */
+export function checkinEmailsOn(env = process.env) {
+  return String(env.CHECKIN_EMAILS || "off").trim().toLowerCase() === "on";
+}
+
 /* ----------------------------------------------------- one person's check-in
    Used by the scheduled check-ins (assistant-run-background.mjs) and by the
    "Check in now" button. */
@@ -329,7 +338,7 @@ export async function runFor(s, u, slot, { heavy = true } = {}) {
     const needs = (d.triage.items || []).filter(x => x.bucket === "needs_you" && !x.handled).length;
     if (needs) c.text += `\n\n${needs} email${needs === 1 ? "" : "s"} need${needs === 1 ? "s" : ""} you.`;
     if (notes.length) c.text += "\n\n" + notes.join("\n");
-    return { c, email: d.settings.emailCheckins !== false };
+    return { c, email: checkinEmailsOn() && d.settings.emailCheckins !== false };
   });
   if (c.email && u.email) {
     const site = process.env.URL || "https://am-office-command-centre.netlify.app";
@@ -392,7 +401,7 @@ export default async (req) => {
          It stays look only either way. */
       const hideMail = !!u.viewAs && !u.viewAs.mail;
       return json({
-        role: u.assistant, roleInfo: roleInfo(u.assistant), live, name: u.name, today, settings: { ...d.settings, autoDrafts: draftsOn(u, d.settings) },
+        role: u.assistant, roleInfo: roleInfo(u.assistant), live, name: u.name, today, settings: { ...d.settings, autoDrafts: draftsOn(u, d.settings), emailsCompanyOff: !checkinEmailsOn() },
         open: rank(d.items, today), held: d.items.filter(x => x.held && !x.done), doneToday: d.items.filter(x => x.done && String(x.doneAt || "").slice(0, 10) === today),
         doneRecent: d.items.filter(x => x.done && x.doneWhy).slice(0, 10),
         checkins: d.checkins.slice(0, 6),

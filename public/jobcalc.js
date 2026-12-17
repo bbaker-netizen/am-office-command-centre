@@ -210,7 +210,18 @@
   const BLOCK_START = '--- Waste on this job (from the inventory app) ---';
   const BLOCK_END = '--- end of waste from the inventory app ---';
 
-  function wasteTaskText(w, whenWords) {
+  /* What the site lead set aside for pickup (Jen, 17 Dec), as plain lines
+     for the pickup task and the dispatch email. No money and no names: the
+     task is read by everyone on the job. */
+  function pickupLines(items) {
+    return (items || []).filter(x => x && Number(x.qty) > 0).map(x => {
+      const cond = x.condition === 'repair' ? ' (broken)' : x.condition === 'clean' ? ' (needs cleaning)' : '';
+      const q = x.unit ? `${r2(Number(x.qty))} ${x.unit}` : (x.machine ? '' : r2(Number(x.qty)));
+      return `${x.name || x.itemId}${x.machine ? ' ' + (x.itemId || '') : ''}${q ? ', ' + q : ''}${cond}`.trim();
+    });
+  }
+
+  function wasteTaskText(w, whenWords, pickup) {
     const line = (label, t) => {
       if (!t.loads) return null;
       const bits = [];
@@ -223,7 +234,9 @@
       return `${label}: ${bits.join(', ') || 'nothing counted'}. ${weight}.`;
     };
     const rows = [line('Asbestos', w.totals.asbestos), line('Clean demo', w.totals.clean)].filter(Boolean);
-    return [BLOCK_START, ...(rows.length ? rows : ['No waste logged.']), `Last updated ${whenWords || ''}`.trim(), BLOCK_END].join('\n');
+    const back = pickupLines(pickup);
+    const pick = pickup ? ['', 'Waiting for pickup, coming back to the shop:', ...(back.length ? back.map(x => '- ' + x) : ['- nothing but the waste'])] : [];
+    return [BLOCK_START, ...(rows.length ? rows : ['No waste logged.']), ...pick, `Last updated ${whenWords || ''}`.trim(), BLOCK_END].join('\n');
   }
 
   /* Puts the app's block into whatever the task already says, replacing the
@@ -293,7 +306,8 @@
     const costFor = (e, l) => {
       if (e.unitCost != null && isFinite(Number(e.unitCost))) return fixed(e, Number(e.unitCost));
       const it = stock.get(e.itemId);
-      if (it && Number(it.price) > 0) { l.priceToday = true; return Number(it.price); }
+      const now = it ? unitCostNow(it, null, cat) : null;
+      if (now > 0) { l.priceToday = true; return now; }
       l.noCost = true;
       return 0;
     };
@@ -377,7 +391,24 @@
 
   /* The cost an item goes out at, attached when the movement is recorded:
      the last price paid (what Arrived or a receipt set). */
-  function unitCostNow(item, at) {
+  /* Jen, 17 Dec: lay flat is cut off one roll into 15 ft and 20 ft pieces.
+     The pieces (CON-05, CON-06) and the roll are boxes that open into one
+     single counted in feet, and the price is loaded per foot. A piece or a
+     roll linked to a single sold by the foot is priced from that foot price,
+     so a 20 ft piece costs the job 20 feet. Any other box linked to a single
+     keeps its own price, and only falls back to the single's when it has none. */
+  const LENGTH_UNITS = ['FT', 'LF', 'M'];
+  function boxSingle(item, catalog) {
+    if (!item || !item.opensInto || !(Number(item.packSize) > 1) || !catalog) return null;
+    const t = (catalog.stock || []).find(x => x.id === item.opensInto);
+    return t && t.id !== item.id && !t.opensInto ? t : null;
+  }
+  function unitCostNow(item, at, catalog) {
+    const single = boxSingle(item, catalog);
+    if (single && (LENGTH_UNITS.includes(String(single.uom || '').toUpperCase()) || !(Number(item.price) > 0) && !(item.pricePending && Number(item.pricePending.price) > 0))) {
+      const one = unitCostNow(single, at);
+      if (one != null) return r4(one * Number(item.packSize));
+    }
     /* A price loaded ahead of its date (item.pricePending, Jen 16 Dec) is the
        cost from that day on, even before an office phone moves it across. */
     const p = item && item.pricePending;
@@ -385,7 +416,7 @@
     return item && Number(item.price) > 0 ? r4(item.price) : null;
   }
 
-  const api = { effective, voidState, mergeMap, wasteOf, disposalOf, binPickups, binSettings, wasteTaskText, mergeTaskDescription, jobCost, unitCostNow, BLOCK_START, BLOCK_END };
+  const api = { pickupLines, boxSingle, LENGTH_UNITS, effective, voidState, mergeMap, wasteOf, disposalOf, binPickups, binSettings, wasteTaskText, mergeTaskDescription, jobCost, unitCostNow, BLOCK_START, BLOCK_END };
   root.AMJobCalc = api;
   if (root.AM) root.AM.calc = api;
 })(typeof window !== 'undefined' ? window : globalThis);

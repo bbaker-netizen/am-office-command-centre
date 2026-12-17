@@ -24,6 +24,7 @@ import { authGate, stripSecrets, mergeSecrets, writeAuthIndex, requireOffice } f
 import { withLock } from "./_lock.mjs";
 import { mailStockChecks } from "./_stockalert.mjs";
 import { sendEmail } from "./mail.mjs";
+import { pickupMissing } from "./_pickupalert.mjs";
 import { wastePickup } from "./_wastepickup.mjs";
 import { paveWith } from "./_mobsync.mjs";
 
@@ -251,13 +252,24 @@ export default async (req) => {
     /* A load of waste logged or changed (Jen, 11 Dec): fill in the job's
        garbage pickup task in JobTread and tell dispatch. Never holds up the
        phone: a JobTread problem is caught, logged and emailed. */
-    const waste = incoming.filter(e => e && fresh.has(e.id) && (e.type === "WASTE" || e.type === "WASTE_EDIT"))
+    const waste = incoming.filter(e => e && fresh.has(e.id) && (e.type === "WASTE" || e.type === "WASTE_EDIT" || e.type === "TEARDOWN_DONE"))
       .map(e => ({ ...e, ...(by && !e.by ? { by } : {}) }));
     if (waste.length) {
       try {
         const k = (await s.get("jobtread-key", { type: "json" })) || {};
         await wastePickup(s, waste, { pave: k.grantKey ? paveWith(k.grantKey) : null, organizationId: k.organizationId, send: sendEmail });
       } catch (e) { console.log("waste pickup failed:", e && e.message); }
+    }
+
+    /* Something missing at equipment pickup (Jen, 17 Dec): email Jen and
+       the job's PM. */
+    const picked = incoming.filter(e => e && fresh.has(e.id) && e.type === "PICKUP_DONE" && (e.missing || []).length)
+      .map(e => ({ ...e, ...(by && !e.by ? { by } : {}) }));
+    if (picked.length) {
+      try {
+        const k = (await s.get("jobtread-key", { type: "json" })) || {};
+        await pickupMissing(s, picked, { pave: k.grantKey ? paveWith(k.grantKey) : null, send: sendEmail });
+      } catch (e) { console.log("pickup missing alert failed:", e && e.message); }
     }
 
     return json({

@@ -69,7 +69,8 @@ ok("finds the template's task first, then any garbage task, open ones first");
 const s = getStore({ name: "am-inventory", consistency: "strong" });
 await s.setJSON("catalog", { jobs: [{ id: "J1", jobtreadId: "JT1", number: "26-20105", name: "Karl Hager", address: "1 St" }, { id: "J9", name: "Night job" }] });
 await s.setJSON("ev-index", { months: ["ev-2026-12"] });
-await s.setJSON("ev-2026-12", { events: ev });
+/* Since 17 Dec dispatch hears from a load only once the site lead teardown is done. */
+await s.setJSON("ev-2026-12", { events: ev.concat([{ id: "td1", type: "TEARDOWN_DONE", jobId: "J1", items: [] }, { id: "td9", type: "TEARDOWN_DONE", jobId: "J9", items: [] }]) });
 const calls = [];
 const members = [{ id: "M1", user: { name: "Hayley Smith" }, role: { name: "Office Administrator" } }, { id: "M2", user: { name: "Maxim" }, role: { name: "Shop" } }];
 let tasks = [{ id: "T1", name: "Bin removal or garbage back to shop", description: "Day 5, with teardown.", progress: 0, assignedMemberships: { nodes: [{ id: "M2" }] } }];
