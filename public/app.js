@@ -95,7 +95,8 @@ const UOM_WORDS = {
   EA: ['each', 'each'], PR: ['pair', 'pairs'], BX: ['box', 'boxes'],
   CS: ['case', 'cases'], RL: ['roll', 'rolls'], PL: ['pail', 'pails'],
   BALE: ['bale', 'bales'], PKG: ['pack', 'packs'], PK: ['pack', 'packs'],
-  GL: ['jug', 'jugs'], CT: ['carton', 'cartons'], BG: ['bag', 'bags']
+  GL: ['jug', 'jugs'], CT: ['carton', 'cartons'], BG: ['bag', 'bags'],
+  FT: ['foot', 'feet'], LF: ['foot', 'feet']
 };
 
 /* WHAT KIND OF THING IS THIS, WHICH IS THE QUESTION THAT SHOULD HAVE BEEN
@@ -145,6 +146,7 @@ function kindOf(item) {
      A roll of tape is bought by the roll and says so in its unit. */
   if (['BX', 'CS', 'PKG', 'PK', 'BALE', 'CT', 'BG'].includes(u)) return 'countable';
   if (u === 'RL') return 'length';
+  if (u === 'FT' || u === 'LF') return 'length';   /* lay flat counted in feet (Jen, 17 Dec) */
   if (u === 'GL' || u === 'PL') return 'liquid';
   /* A name that says "1 GAL 3.78L" is better evidence than the class field,
      which is mis-set on this list: BIO-C odour controller, a gallon of liquid,
@@ -156,6 +158,8 @@ function kindOf(item) {
   return 'single';
 }
 AM.kindOf = kindOf;
+/* Sold by the foot off a roll (lay flat, Jen 17 Dec). A part piece does not come back. */
+AM.cutLength = item => !!item && ['FT', 'LF'].includes(String(item.uom || '').toUpperCase());
 
 /* A tool comes back to the shop; it is not used up (Jen, 14 Dec: brooms and
    dust pans). Set on Materials, Edit ("Comes back, it is a tool"), and
@@ -625,6 +629,11 @@ function derive() {
   const waste = new Map();         // job id -> { bags, trailers }
   const received = new Map();      // stock id -> last unit cost seen
   const requests = [];             // what the crews asked for, for tomorrow
+  /* Site lead teardown and equipment pickup (Jen, 17 Dec). */
+  const aside = new Map();         // job id -> Map(itemId -> { qty, condition, at, by }) waiting for pickup
+  const teardown = new Map();      // job id -> { at, by } site lead teardown done, not picked up yet
+  const pickupMissing = new Map(); // job id -> Map(itemId -> { qty, at, by }) flagged missing at pickup
+  const pickedUp = new Map();      // job id -> { at, by } last verified pickup
 
   const ensureJob = j => {
     if (!jobLoad.has(j)) jobLoad.set(j, new Map());
@@ -869,6 +878,34 @@ function derive() {
         requests.push(e);
         break;
 
+      /* SITE LEAD TEARDOWN (Jen, 17 Dec). Not used on the job, so it is set
+         aside on site for whoever drives it back. It stays on the job, off the
+         shop count, until the pickup is verified. A negative qty takes it off
+         the pile again. */
+      case 'ASIDE': {
+        if (!aside.has(e.jobId)) aside.set(e.jobId, new Map());
+        const m = aside.get(e.jobId);
+        const cur = m.get(e.itemId) || { qty: 0, condition: '', at: e.at, by: e.by };
+        cur.qty = Math.round((cur.qty + (Number(e.qty) || 0)) * 10000) / 10000;
+        if (e.condition !== undefined && Number(e.qty) > 0) cur.condition = e.condition || '';
+        cur.at = e.at; cur.by = e.by;
+        if (cur.qty > 0.0001) m.set(e.itemId, cur); else m.delete(e.itemId);
+        break;
+      }
+      case 'TEARDOWN_DONE':
+        teardown.set(e.jobId, { at: e.at, by: e.by || '' });
+        break;
+      case 'PICKUP_DONE': {
+        aside.delete(e.jobId);
+        teardown.delete(e.jobId);
+        pickedUp.set(e.jobId, { at: e.at, by: e.by || '' });
+        if ((e.missing || []).length) {
+          if (!pickupMissing.has(e.jobId)) pickupMissing.set(e.jobId, new Map());
+          for (const x of e.missing) pickupMissing.get(e.jobId).set(x.itemId, { qty: x.qty, at: e.at, by: e.by || '' });
+        }
+        break;
+      }
+
       case 'REQUEST_FILLED': {
         const r = requests.find(x => x.id === e.requestId);
         if (r) r.filled = { at: e.at, by: e.by };
@@ -916,11 +953,30 @@ function derive() {
   const outstanding = new Map();
   for (const [jobId, m] of jobLoad) {
     const rows = [];
+    const am = aside.get(jobId), mm = pickupMissing.get(jobId);
     for (const l of m.values()) {
       const still = (l.out - l.back - l.consumed);
-      if (still > 0.001) rows.push({ ...l, still });
+      if (still > 0.001) {
+        /* What is set aside can never be more than is still out: a line
+           checked in some other way since is no longer waiting. */
+        const a = am && am.has(l.id) ? Math.min(am.get(l.id).qty, still) : 0;
+        const miss = mm && mm.has(l.id) ? mm.get(l.id) : null;
+        rows.push({ ...l, still, aside: Math.round(a * 10000) / 10000, toSort: Math.round((still - a) * 10000) / 10000, missingAtPickup: miss });
+      }
     }
     if (rows.length) outstanding.set(jobId, rows);
+  }
+  /* Tidy what is waiting to what is really still out, and forget a missing
+     flag once the line is settled (found and brought in, or written off). */
+  for (const [jobId, am] of aside) {
+    const rows = new Map((outstanding.get(jobId) || []).map(r => [r.id, r]));
+    for (const [id, a] of am) { const r = rows.get(id); if (!r || r.aside <= 0.0001) am.delete(id); else a.qty = r.aside; }
+    if (!am.size) aside.delete(jobId);
+  }
+  for (const [jobId, mm] of pickupMissing) {
+    const rows = new Map((outstanding.get(jobId) || []).map(r => [r.id, r]));
+    for (const id of [...mm.keys()]) if (!rows.has(id)) mm.delete(id);
+    if (!mm.size) pickupMissing.delete(jobId);
   }
 
   // Anything signed out with a date on it that has come and gone, and is still
@@ -959,7 +1015,7 @@ function derive() {
     else if ((e.type === 'ISSUE' && e.jobId) || (e.type === 'TRANSFER' && e.toJobId) || (e.type === 'REOPEN' && e.jobId)) demobbed.delete(e.type === 'TRANSFER' ? e.toJobId : e.jobId);
   }
 
-  S.derived = { demobbed, onHand, unitAt, jobLoad, outstanding, dop, repairLog, lost, waste, received, requests, overdue, unitById, stockById, movedSince };
+  S.derived = { demobbed, onHand, unitAt, jobLoad, outstanding, dop, repairLog, lost, waste, received, requests, overdue, unitById, stockById, movedSince, aside, teardown, pickupMissing, pickedUp };
   return S.derived;
 }
 AM.derive = derive;
@@ -1070,7 +1126,7 @@ function withCost(e) {
   if (e.type !== 'ISSUE' || e.unitCost != null || !e.itemId) return e;
   const it = ((S.catalog && S.catalog.stock) || []).find(x => x.id === e.itemId);
   if (!it) return e;
-  const c = window.AMJobCalc ? AMJobCalc.unitCostNow(it, e.at || nowISO()) : (Number(it.price) > 0 ? Number(it.price) : null);
+  const c = window.AMJobCalc ? AMJobCalc.unitCostNow(it, e.at || nowISO(), S.catalog) : (Number(it.price) > 0 ? Number(it.price) : null);
   return c == null ? { ...e, noCost: true } : { ...e, unitCost: c };
 }
 
@@ -1838,7 +1894,10 @@ AM.reloadWhenSafe = reloadWhenSafe;
 const CREW_TABS = [
   ['#/', 'Shop'],
   ['#/out', 'Mobilize'],
-  ['#/back', 'Tear down'],
+  ['#/back', 'Teardown'],
+  /* Jen, 17 Dec: equipment pickup gets its own square on the bar. Six, on
+     purpose: teardown is now two steps done by two different people. */
+  ['#/pickup', 'Pickup'],
   ['#/move', 'Transfer'],
   ['#/find', 'Find']
 ];
@@ -1931,7 +1990,7 @@ function renderTabs() {
   const asks = at.asks;
   const badge = n => n ? ` <span class="tab-badge">${n}</span>` : '';
   const tabBadge = h => {
-    if (!office) return h === '#/' ? badge(asks) : '';
+    if (!office) return h === '#/' ? badge(asks) : h === '#/pickup' ? badge(AM.jobsWaitingForPickup ? AM.jobsWaitingForPickup().length : 0) : '';
     if (h === '#/dash') return badge(asks);
     if (h === '#/order') return badge(at.low);
     if (h === '#/dop') return badge(at.certs);
@@ -2153,7 +2212,7 @@ function reportProblem(err, where) {
     reported.add(key); lastReport = Date.now();
     fetch('/api/sync?report=1', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ message, where: String(where || '') + (err && err.stack ? ' | ' + String(err.stack).split('\n').slice(0, 3).join(' / ') : ''),
-        route: location.hash, app: 'am-inv-v115', device: navigator.userAgent.slice(0, 120) }) }).catch(() => {});
+        route: location.hash, app: 'am-inv-v116', device: navigator.userAgent.slice(0, 120) }) }).catch(() => {});
   } catch (e) {}
 }
 AM.reportProblem = reportProblem;

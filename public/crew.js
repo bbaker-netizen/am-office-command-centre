@@ -748,11 +748,20 @@
               : 'jobs with a mobilization date turn up here, broken down by the day they go out on, soonest first, so stock can be pulled before the morning it is wanted'}</span>
             ${waiting ? `<span class="tile-s"><strong>${waiting} job${waiting === 1 ? '' : 's'} waiting to be pulled</strong></span>` : ''}</a>`;
         })()}
+        ${(() => {
+          /* Jen, 17 Dec: six tiles in two columns under Coming up. Left:
+             Mobilize, Transfer, Find. Right: Site lead teardown, Equipment
+             pickup, Stock arrived. The two teardown tiles are two greens, so
+             they read as two parts of one teardown. */
+          const waitingPick = AM.jobsWaitingForPickup ? AM.jobsWaitingForPickup().length : 0;
+          return `
         <a class="tile go" href="#/out" data-tour="mobilize"><span class="tile-k">Mobilize</span><span class="tile-s">gear leaving the shop</span></a>
-        <a class="tile back" href="#/back" data-tour="teardown"><span class="tile-k">Tear down</span><span class="tile-s">bringing it back</span></a>
+        <a class="tile back" href="#/back" data-tour="teardown"><span class="tile-k">Site lead teardown</span><span class="tile-s">what was used, and what waits for pickup</span></a>
         <a class="tile move" href="#/move" data-tour="transfer"><span class="tile-k">Transfer</span><span class="tile-s">site to site</span></a>
+        <a class="tile pickup" href="#/pickup" data-tour="pickup"><span class="tile-k">Equipment pickup</span><span class="tile-s">${waitingPick ? `<strong>${waitingPick} job${waitingPick === 1 ? '' : 's'} waiting</strong>` : 'bringing it back to the shop'}</span></a>
         <a class="tile find" href="#/find" data-tour="find"><span class="tile-k">Find</span><span class="tile-s">where is it</span></a>
-        <a class="tile in wide" href="#/in" data-tour="arrived"><span class="tile-k">Stock arrived</span><span class="tile-s">put a delivery on the shelves</span></a>
+        <a class="tile in" href="#/in" data-tour="arrived"><span class="tile-k">Stock arrived</span><span class="tile-s">put a delivery on the shelves</span></a>`;
+        })()}
         ${(() => {
           /* What the crews have asked the shop for. It used to shout only on
              the office Today screen, and the office is not the man who pulls
@@ -960,6 +969,24 @@
 
   /* ------------------------------------------------------------- return ---- */
 
+  /* SITE LEAD TEARDOWN (Jen, 17 Dec)
+     "The site lead checks in on the app everything that was used on the job,
+     and fills in the waste log as now. Anything not used, along with the
+     equipment and the waste, goes into Waiting for pickup for that job."
+     A line still to sort is what is out less what is already set aside. */
+  function sortRows(jobId) {
+    return (AM.derive().outstanding.get(jobId) || []).filter(r => (r.toSort == null ? r.still : r.toSort) > 0.001)
+      .map(r => ({ ...r, still: r.toSort == null ? r.still : r.toSort }));
+  }
+  function sortRow(jobId, id) { return sortRows(jobId).find(x => x.id === id) || null; }
+  AM.sortRows = sortRows;
+
+  /* Jobs whose site lead teardown is done and not yet picked up. */
+  AM.jobsWaitingForPickup = function () {
+    const d = AM.derive();
+    return [...(d.teardown || new Map()).keys()];
+  };
+
   AM.screens['#/back'] = function () {
     const d = AM.derive();
     const m = /job=([^&]+)/.exec(location.hash);
@@ -970,7 +997,11 @@
         id => { location.hash = '#/back?job=' + encodeURIComponent(id); }, jobsToWorkOn);
     }
 
-    const rows = d.outstanding.get(jobId) || [];
+    const allRows = d.outstanding.get(jobId) || [];
+    const rows = sortRows(jobId);
+    const waiting = [...((d.aside && d.aside.get(jobId)) || new Map()).entries()];
+    const tdDone = d.teardown && d.teardown.get(jobId);
+    const missingHere = [...((d.pickupMissing && d.pickupMissing.get(jobId)) || new Map()).keys()];
     const load = d.jobLoad.get(jobId);
     const settled = [];
     if (load) for (const l of load.values()) {
@@ -986,17 +1017,31 @@
       <div class="panel">
         <div class="panel-head">
           <div><h2>${esc(jobLabel(jobId))}</h2>
-          <p class="muted">${rows.length ? rows.length + ' things still on this job' : 'Nothing outstanding. This one is clear.'}</p></div>
-          <button class="btn" id="scanBack">Scan it back</button>
+          <p class="muted">${rows.length ? rows.length + ' still to sort: used on the job, or set aside for pickup' : allRows.length ? 'All sorted. The rest is waiting for pickup.' : 'Nothing outstanding. This one is clear.'}</p></div>
+          <button class="btn" id="scanBack">Scan it aside</button>
         </div>
+        ${missingHere.length ? `<p class="warn-text small"><strong>${missingHere.length} flagged missing at pickup.</strong> Jen and the PM have been told. They stay on this job until found.</p>` : ''}
 
-        ${rows.length ? `<div class="ret-all">
-          <button class="btn-ghost wide" id="retAll">Return all ${rows.length} to the shelf</button>
-          <p class="muted small">For a job that was subcontracted or called off and nothing was used. Every line goes back on the shelf in one step.</p>
+        ${allRows.length && office() ? `<div class="ret-all">
+          <button class="btn-ghost wide" id="retAll">Return all ${allRows.length} to the shelf</button>
+          <p class="muted small">Office only. For a job that was subcontracted or called off and nothing was used, or gear already back in the shop. Every line goes back on the shelf in one step, with no pickup.</p>
         </div>` : ''}
 
         ${rows.length ? `<div class="ret-list" data-tour="outlist">${rows.map(r => renderReturnRow(r, jobId)).join('')}</div>`
-          : `<p class="clear-note">Every machine and every roll that went out on this job has been accounted for.</p>`}
+          : `<p class="clear-note">${allRows.length ? 'Everything on this job is sorted.' : 'Every machine and every roll that went out on this job has been accounted for.'}</p>`}
+      </div>
+
+      <div class="panel">
+        <h2>Waiting for pickup</h2>
+        <p class="muted small">Not used, so it goes back to the shop. Whoever drives it back checks it off on Equipment pickup, and it goes back on the shelf then.</p>
+        ${waiting.length ? waiting.map(([id, a]) => {
+          const isUnit = d.unitById.has(id);
+          const item = isUnit ? d.unitById.get(id) : d.stockById.get(id);
+          const nm = item ? nameOf({ kind: isUnit ? 'unit' : 'stock', item }) : id;
+          return `<div class="aside-row"><div><strong>${esc(nm)}</strong> <span class="line-id">${esc(id)}</span>
+            <div class="muted small">${isUnit ? 'machine' : esc(AM.qtyLabel(item, a.qty))}${a.condition === 'repair' ? ' · broken' : a.condition === 'clean' ? ' · needs cleaning' : ''}</div></div>
+            <button class="btn-ghost un-aside" data-id="${esc(id)}" data-q="${esc(a.qty)}" data-job="${esc(jobId)}">Undo</button></div>`;
+        }).join('') : '<p class="muted">Nothing set aside yet.</p>'}
       </div>
 
       ${settled.length ? `<div class="panel">
@@ -1037,7 +1082,7 @@
           <button class="btn" id="wSave">Log it</button>
         </div>
         <div class="muted small">
-          ${(w.asbestos && w.asbestos.heavy) || (w.clean && w.clean.heavy) ? '<strong class="warn-text">Heavy load on this job. Dispatch is told the pickup needs extra help.</strong><br>' : ''}
+          ${(w.asbestos && w.asbestos.heavy) || (w.clean && w.clean.heavy) ? '<strong class="warn-text">Heavy load on this job. Hayley is told the pickup needs extra help.</strong><br>' : ''}
           Asbestos so far: ${w.asbestos ? w.asbestos.bags : w.bags} bags${(w.asbestos ? w.asbestos.bags : w.bags) ? ` · about ${Math.round((w.asbestos ? w.asbestos.bags : w.bags) / bagsPerBin * 100)}% of a bin` : ''}${(w.asbestos ? w.asbestos.trailers : w.trailers) ? ` · ${qty(w.asbestos ? w.asbestos.trailers : w.trailers)} trailer loads` : ''}<br>
           Clean demo so far: ${w.clean ? w.clean.bags : 0} bags${w.clean && w.clean.trailers ? ` · ${qty(w.clean.trailers)} trailer loads` : ''}
         </div>
@@ -1059,10 +1104,22 @@
         })()}
       </div>
 
-      <div class="panel ${rows.length ? '' : 'ready'}">
+      ${allRows.length && (rows.some(r => !r.missingAtPickup) || waiting.length || tdDone) ? `<div class="panel ${rows.some(r => !r.missingAtPickup) ? '' : 'ready'}">
+        <h2>Site lead teardown done</h2>
+        ${tdDone
+          ? `<p class="good-line">Done ${esc(fmtWhen(tdDone.at))}${tdDone.by ? ' by ' + esc(tdDone.by) : ''}. Hayley has the pickup list. Whoever drives it back verifies it on Equipment pickup.</p>
+             ${rows.length ? '' : `<button class="btn-ghost" id="tdGo">Send the updated list to Hayley</button>`}`
+          : rows.some(r => !r.missingAtPickup)
+            ? `<p class="muted">${rows.filter(r => !r.missingAtPickup).length} ${rows.filter(r => !r.missingAtPickup).length === 1 ? 'line is' : 'lines are'} still to sort. Mark each one used on the job, or set it aside for pickup.</p>
+               <button class="btn big" disabled>Teardown done</button>`
+            : `<p class="muted">Everything is sorted. This sends the waste log and the pickup list to Hayley, and fills in the garbage pickup task on the job.</p>
+               <button class="btn big" id="tdGo">Teardown done</button>`}
+      </div>` : ''}
+
+      <div class="panel ${allRows.length ? '' : 'ready'}">
         <h2>Finish the demob</h2>
-        ${rows.length
-          ? `<p class="muted">${rows.length} ${rows.length === 1 ? 'thing is' : 'things are'} still showing out on this job, which is why it is still open. Check them in, mark them used, or flag a machine that cannot be found.</p>
+        ${allRows.length
+          ? `<p class="muted">${allRows.length} ${allRows.length === 1 ? 'thing is' : 'things are'} still showing out on this job, which is why it is still open. It can be finalized once the pickup is verified and nothing is missing.</p>
              <button class="btn big" disabled>Finalize demob</button>`
           : `<p class="muted">Nothing is out. Closing it here takes the job off the crew list and stops it sitting open in the office.</p>
              <button class="btn big" id="finGo">Finalize demob</button>`}
@@ -1232,6 +1289,7 @@
       <div class="ret-main">
         <strong>${esc(nameOf(rr))}</strong>
         <span class="line-id">${esc(r.id)}</span>
+        ${r.missingAtPickup ? `<div class="warn-text small"><strong>Missing at pickup</strong> ${esc(fmtWhen(r.missingAtPickup.at))}. If it turns up, set it aside again and tap Teardown done.</div>` : ''}
         <div class="muted small">${esc(still)} still out${r.back ? ' · ' + esc(qty(r.back)) + ' already checked in' : ''}${r.unscanned ? ' · ' + esc(qty(r.unscanned)) + ' went out typed in (picked off the list, not scanned)' : ''}</div>
         ${pk && Math.abs(r.still - Math.round(r.still)) < 0.0001 ? `<div class="muted small">${esc(piecesNote(item, r.still))} out on the job</div>` : ''}
       </div>`;
@@ -1242,9 +1300,9 @@
       return `<div class="ret-row" data-id="${esc(r.id)}">
         ${head}
         <div class="ret-actions">
-          <button class="inc" data-id="${esc(r.id)}" data-f="1" data-job="${esc(jobId)}">Back</button>
-          <button class="inc broke" data-id="${esc(r.id)}" data-f="repair" data-job="${esc(jobId)}">Broken</button>
-          <button class="inc dirty" data-id="${esc(r.id)}" data-f="clean" data-job="${esc(jobId)}">Needs cleaning</button>
+          <button class="inc" data-id="${esc(r.id)}" data-f="1" data-job="${esc(jobId)}">Set aside for pickup</button>
+          <button class="inc broke" data-id="${esc(r.id)}" data-f="repair" data-job="${esc(jobId)}">Broken, set aside</button>
+          <button class="inc dirty" data-id="${esc(r.id)}" data-f="clean" data-job="${esc(jobId)}">Needs cleaning, set aside</button>
           <button class="inc missing" data-id="${esc(r.id)}" data-f="missing" data-job="${esc(jobId)}">Cannot find it</button>
         </div>
       </div>`;
@@ -1281,12 +1339,12 @@
       </div>
       <div class="ret-commit">
         <span class="rc-ask">That many ${esc(AM.uomWord(item.uom, 2))} were&hellip;</span>
-        <button class="btn chkin" data-id="${esc(r.id)}" data-job="${esc(jobId)}">Back on the shelf</button>
+        <button class="btn chkin" data-id="${esc(r.id)}" data-job="${esc(jobId)}">Set aside for pickup</button>
         <button class="btn alt usedn" data-id="${esc(r.id)}" data-job="${esc(jobId)}">Used on the job</button>
       </div>
       <div class="ret-actions">
-        ${pk ? `<button class="inc part" data-id="${esc(r.id)}" data-job="${esc(jobId)}">Count the ${esc(pk.piece)} back</button>`
-             : (AM.isContainer(item) ? `<button class="inc part" data-id="${esc(r.id)}" data-job="${esc(jobId)}">Part of a ${esc(AM.uomWord(item.uom, 1))} back</button>` : '')}
+        ${pk ? `<button class="inc part" data-id="${esc(r.id)}" data-job="${esc(jobId)}">Count the ${esc(pk.piece)} set aside</button>`
+             : (AM.isContainer(item) && !AM.cutLength(item) ? `<button class="inc part" data-id="${esc(r.id)}" data-job="${esc(jobId)}">Part of a ${esc(AM.uomWord(item.uom, 1))} set aside</button>` : '')}
         <button class="inc used" data-id="${esc(r.id)}" data-f="used" data-job="${esc(jobId)}">Used it all</button>
         ${item.cls === 'roll' ? `<button class="inc scrap" data-id="${esc(r.id)}" data-f="scrap" data-job="${esc(jobId)}">Under half, scrap it</button>` : ''}
       </div>
@@ -1436,6 +1494,13 @@
       if (!b || !panel.contains(b)) return;
       const id = b.dataset.id, job = b.dataset.job;
 
+      // ---- take something off the pickup pile again
+      if (b.classList.contains('un-aside')) {
+        await AM.record({ type: 'ASIDE', itemId: id, jobId: job, qty: -(parseFloat(b.dataset.q) || 0) });
+        AM.toast('Taken off the pickup list. It is back to sort.');
+        return;
+      }
+
       // ---- the counter
       if (b.classList.contains('stp')) {
         const inp = inpFor(id);
@@ -1449,13 +1514,13 @@
       // ---- counting the pieces inside an opened pack back in
       if (b.classList.contains('part')) {
         const item = itemFor(id);
-        const row = (AM.derive().outstanding.get(job) || []).find(x => x.id === id);
+        const row = sortRow(job, id);
         if (!item || !row) return;
         const put = async k => {
-          if (k <= 0) { AM.toast('Nothing back, so the job wears it. Use "Used it all".', 'warn'); return; }
-          await AM.record({ type: 'RETURN', itemId: id, jobId: job, qty: k, scanned: false, toLocation: 'SHOP' });
+          if (k <= 0) { AM.toast('Nothing coming back, so the job wears it. Use "Used it all".', 'warn'); return; }
+          await AM.record({ type: 'ASIDE', itemId: id, jobId: job, qty: k });
           AM.beep(true);
-          AM.toast(`${AM.qtyLabel(item, k)} back on the shelf. The rest is on the job.`);
+          AM.toast(`${AM.qtyLabel(item, k)} set aside for pickup. Mark the rest used, or set it aside too.`);
         };
         // Counted in pieces where the pack size is known, and in fractions of a
         // container where nobody has recorded it yet.
@@ -1472,10 +1537,10 @@
         const n = clamp(inp);
         if (!n) { AM.toast('Set a count first, or say it was all used.', 'warn'); return; }
         delete inp.dataset.typed;   // consumed, so the redraw is free to reset it
-        await AM.record({ type: 'RETURN', itemId: id, jobId: job, qty: n, scanned: false, toLocation: 'SHOP' });
+        await AM.record({ type: 'ASIDE', itemId: id, jobId: job, qty: n });
         AM.beep(true); AM.buzz();
         const item = itemFor(id);
-        AM.toast((item ? AM.qtyLabel(item, n) : qty(n)) + ' back on the shelf. Anything else on the next load carries on from here.');
+        AM.toast((item ? AM.qtyLabel(item, n) : qty(n)) + ' set aside for pickup. It goes back on the shelf when the pickup is verified.');
         return;
       }
 
@@ -1493,7 +1558,7 @@
         delete inp.dataset.typed;
         await AM.record({ type: 'CONSUME', itemId: id, jobId: job, qty: n, reason: 'used on the job, counted at the van' });
         AM.beep(true); AM.buzz();
-        const row = (AM.derive().outstanding.get(job) || []).find(x => x.id === id);
+        const row = sortRow(job, id);
         const left = row ? row.still : 0;
         AM.toast((item ? AM.qtyLabel(item, n) : qty(n)) + ' charged to the job.' +
           (left > 0.001 ? ' ' + (item ? AM.qtyLabel(item, left) : qty(left)) + ' still to account for.' : ' That line is done.'), 'ok');
@@ -1604,14 +1669,20 @@
       if (b.classList.contains('inc')) {
         const d = AM.derive();
         const isUnit = d.unitById.has(id);
-        const row = (d.outstanding.get(job) || []).find(x => x.id === id);
+        const row = sortRow(job, id);
         if (!row) return;
         const f = b.dataset.f;
 
         /* It came off the site, so the job's line settles. It just does not go
            back on the shelf, because it is broken. */
-        if (f === 'repair') { repairModal(id, job); return; }
-        if (f === 'clean') { cleaningModal(id, job); return; }
+        /* Broken or dirty is said on site now and acted on at pickup: the
+           machine is still on the porch until somebody drives it back. */
+        if (f === 'repair' || f === 'clean') {
+          await AM.record({ type: 'ASIDE', itemId: id, jobId: job, qty: isUnit ? 1 : row.still, condition: f });
+          AM.beep(true); AM.buzz();
+          AM.toast(f === 'repair' ? 'Set aside for pickup, marked broken. It goes out of service when it gets to the shop.' : 'Set aside for pickup, marked needs cleaning.');
+          return;
+        }
         if (f === 'missing') { lostModal(id, job); return; }
         /* Used is not lost. A box of coveralls that went out and did not come
            back was worn, and the job should wear the cost rather than the shop
@@ -1643,7 +1714,7 @@
             <div class="who-list">
               <button class="who-pick" id="uaUsed"><strong>${esc(lbl(typed))} was used on the job</strong>
                 <span class="muted small">the job wears that much, ${esc(lbl(Math.round((row.still - typed) * 10000) / 10000))} stays open</span></button>
-              <button class="who-pick" id="uaBack"><strong>${esc(lbl(typed))} came back on the shelf</strong>
+              <button class="who-pick" id="uaBack"><strong>${esc(lbl(typed))} is coming back to the shop</strong>
                 <span class="muted small">the job wears the other ${esc(lbl(Math.round((row.still - typed) * 10000) / 10000))}, and the line closes</span></button>
               <button class="who-pick" id="uaAll"><strong>All ${esc(lbl(row.still))} of it was used</strong>
                 <span class="muted small">ignore the number above, nothing is coming back</span></button>
@@ -1659,11 +1730,11 @@
             $('#uaBack', el).onclick = async () => {
               const rest = Math.round((row.still - typed) * 10000) / 10000;
               done();
-              await AM.record({ type: 'RETURN', itemId: id, jobId: job, qty: typed, scanned: false, toLocation: 'SHOP' });
+              await AM.record({ type: 'ASIDE', itemId: id, jobId: job, qty: typed });
               if (rest > 0.0001) {
                 await AM.record({ type: 'CONSUME', itemId: id, jobId: job, qty: rest, reason: 'the rest was used on the job' });
               }
-              AM.toast(lbl(typed) + ' back on the shelf, ' + lbl(rest) + ' charged to the job.');
+              AM.toast(lbl(typed) + ' set aside for pickup, ' + lbl(rest) + ' charged to the job.');
             };
             $('#uaAll', el).onclick = async () => { done(); await allOfIt(); };
           });
@@ -1678,8 +1749,9 @@
         }
         if (f === '1') {
           const back = isUnit ? Math.min(1, row.still) : row.still;
-          await AM.record({ type: 'RETURN', itemId: id, jobId: job, qty: back, scanned: false, toLocation: 'SHOP' });
+          await AM.record({ type: 'ASIDE', itemId: id, jobId: job, qty: back, condition: '' });
           AM.beep(true); AM.buzz();
+          AM.toast('Set aside for pickup.');
         }
         return;
       }
@@ -1731,6 +1803,39 @@
         };
       });
     };
+    /* SITE LEAD TEARDOWN DONE (Jen, 17 Dec). The waste log email to Hayley
+       and the garbage pickup task come from here now, with the pickup list on
+       them, so Hayley books it knowing exactly what is going back. */
+    const td = $('#tdGo');
+    if (td) td.onclick = async () => {
+      const send = async () => {
+        const d = AM.derive();
+        const items = [...((d.aside && d.aside.get(jobId)) || new Map()).entries()].map(([id, a]) => {
+          const isUnit = d.unitById.has(id);
+          const item = isUnit ? d.unitById.get(id) : d.stockById.get(id);
+          return { itemId: id, name: item ? nameOf({ kind: isUnit ? 'unit' : 'stock', item }) : id, qty: a.qty,
+            unit: isUnit ? '' : AM.uomWord(item && item.uom, a.qty), machine: isUnit, condition: a.condition || '' };
+        });
+        await AM.record({ type: 'TEARDOWN_DONE', jobId, items });
+        AM.beep(true); AM.buzz();
+        AM.toast('Teardown done. Hayley has the waste and the pickup list, and the pickup task is filled in.');
+      };
+      const w = AM.calc ? AM.calc.wasteOf(S.events, jobId, S.catalog) : null;
+      if (w && !w.loads.length && !noWasteSaid()) {
+        AM.modal(`
+          <h3>Log the waste first</h3>
+          <p class="muted small">No waste has been logged on this job. Hayley books the pickup off the waste log.</p>
+          <div class="row"><button class="btn" id="nwLog2">Log the waste</button></div>
+          <button class="btn-ghost wide" id="nwNone2">No waste came off this job</button>
+        `, el => {
+          $('#nwLog2', el).onclick = () => { AM.closeModal(); const b = $('#wBags'); if (b) { b.scrollIntoView({ block: 'center' }); b.focus(); } };
+          $('#nwNone2', el).onclick = async () => { AM.closeModal(); await AM.record({ type: 'WASTE_NONE', jobId }); await send(); };
+        });
+        return;
+      }
+      await send();
+    };
+
     const fin = $('#finGo');
     if (fin) fin.onclick = async () => {
       const w = AM.calc ? AM.calc.wasteOf(S.events, jobId, S.catalog) : null;
@@ -1860,12 +1965,14 @@
       AM.clearTyped(bagEl); AM.clearTyped(trlEl);
       await AM.record({ type: 'WASTE', jobId, bags, trailers, stream, weight, bin });
       AM.toast((stream === 'clean' ? 'Clean demo' : 'Asbestos') + (weight === 'heavy' ? ', heavy,' : '') + (bin === 'site' ? ' (bin on site)' : '') + ' logged: ' +
-        [bags ? bags + ' bags' : '', trailers ? qty(trailers) + ' trailer loads' : ''].filter(Boolean).join(', ') + '. Dispatch is told.');
+        [bags ? bags + ' bags' : '', trailers ? qty(trailers) + ' trailer loads' : ''].filter(Boolean).join(', ') + ((AM.derive().teardown || new Map()).has(jobId) ? '. Hayley gets the new numbers.' : '. Hayley is told when the teardown is done.'));
     };
   };
 
   async function returnOne(r, jobId, n) {
-    await AM.record({ type: 'RETURN', itemId: r.item.id, jobId, qty: n, scanned: true, toLocation: 'SHOP' });
+    const row = sortRow(jobId, r.item.id);
+    if (!row) { AM.beep(false); AM.toast('That is already set aside, or not out on this job.', 'warn'); return; }
+    await AM.record({ type: 'ASIDE', itemId: r.item.id, jobId, qty: Math.min(n, row.still), scanned: true, condition: '' });
     AM.beep(true); AM.buzz();
     AM.scanFeed(sessionRow(r, n, true));
   }

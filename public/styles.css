@@ -212,6 +212,12 @@ main { min-height: 60vh; }
 .tile-s { font-size: 13px; opacity: .85; }
 .tile.go { background: var(--brand-deep); }
 .tile.back { background: var(--good); }
+/* Jen, 17 Dec: pickup is the second half of teardown, a darker green. */
+.tile.pickup { background: #1e6b45; }
+.pk-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.pk-row.missing strong { text-decoration: line-through; color: #c0392b; }
+.pk-row .pk-miss.on { background: #c0392b; color: #fff; border-color: #c0392b; }
+.aside-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .tile.move { background: var(--accent); }
 .tile.find { background: #45596b; }
 /* Stock arriving is the one thing on this screen that is not gear leaving or

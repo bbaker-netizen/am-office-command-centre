@@ -57,7 +57,7 @@ export function pickTask(tasks) {
 }
 
 /* The email to dispatch. Pure. */
-export function dispatchMessage({ job, number, address, waste, by, jtUrl, taskNote, edited }) {
+export function dispatchMessage({ job, number, address, waste, by, jtUrl, taskNote, edited, pickup, teardown }) {
   const t = waste.totals;
   const row = (label, x) => x.loads ? [label, `${x.bags} bags, ${x.trailers} trailer loads, ${x.heavy ? "HEAVY (wet), needs extra help" : "normal"}`] : null;
   const rows = [
@@ -69,13 +69,17 @@ export function dispatchMessage({ job, number, address, waste, by, jtUrl, taskNo
   ].filter(Boolean);
   const heavy = t.asbestos.heavy || t.clean.heavy;
   const subject = `Waste pickup${heavy ? " (HEAVY)" : ""}: ${[number, job].filter(Boolean).join(" ")}`;
-  const lead = edited ? "The waste on this job was changed in the inventory app. These are the new totals." : "Waste was logged off this job in the inventory app. Totals so far:";
+  const lead = teardown ? "The site lead finished teardown in the inventory app. This is what is waiting on site for pickup." :
+    edited ? "The waste on this job was changed in the inventory app. These are the new totals." : "Waste was logged off this job in the inventory app. Totals so far:";
+  const back = pickup ? calc().pickupLines(pickup) : [];
+  const backTxt = pickup ? `\n\nComing back to the shop:\n${back.length ? back.map(x => "- " + x).join("\n") : "- nothing but the waste"}` : "";
+  const backHtml = pickup ? `<p><b>Coming back to the shop</b></p><ul>${back.length ? back.map(x => `<li>${escHtml(x)}</li>`).join("") : "<li>nothing but the waste</li>"}</ul>` : "";
   const tail = [taskNote, jtUrl ? `JobTread: ${jtUrl}` : ""].filter(Boolean).join("\n");
   return {
-    subject,
-    text: `${lead}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join("\n")}\n\n${tail}`,
+    subject: teardown ? subject.replace(/^Waste pickup/, "Pickup ready") : subject,
+    text: `${lead}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join("\n")}${backTxt}\n\n${tail}`,
     html: `<div style="font-family:Arial;font-size:14px;color:#1a1917;line-height:1.5"><p>${escHtml(lead)}</p><table>${rows.map(([k, v]) =>
-      `<tr><td style="padding:2px 12px 2px 0;color:#555">${escHtml(k)}</td><td><b>${escHtml(v)}</b></td></tr>`).join("")}</table>
+      `<tr><td style="padding:2px 12px 2px 0;color:#555">${escHtml(k)}</td><td><b>${escHtml(v)}</b></td></tr>`).join("")}</table>${backHtml}
       <p>${escHtml(taskNote || "")}</p>${jtUrl ? `<p><a href="${escHtml(jtUrl)}">Open the job in JobTread</a></p>` : ""}</div>`
   };
 }
@@ -89,10 +93,24 @@ async function allEvents(s) {
 /* fresh: the WASTE / WASTE_EDIT movements just stored. pave: a JobTread
    caller, or null when JobTread is not connected. send: sendEmail. */
 export async function wastePickup(s, fresh, { pave, organizationId, send, env = process.env, now = new Date().toISOString() }) {
-  const list = (fresh || []).filter(e => e && (e.type === "WASTE" || e.type === "WASTE_EDIT") && e.jobId);
-  if (!list.length) return { jobs: [] };
+  /* Jen, 17 Dec: dispatch hears when the site lead teardown is done, with
+     the list waiting for pickup, not on every load of waste. A load logged or
+     changed after the teardown is done still updates the task and email. */
+  const pre = (fresh || []).filter(e => e && (e.type === "WASTE" || e.type === "WASTE_EDIT" || e.type === "TEARDOWN_DONE") && e.jobId);
+  if (!pre.length) return { jobs: [] };
   const catalog = (await s.get("catalog", { type: "json" })) || {};
   const events = await allEvents(s);
+  const lastTeardown = jobId => {
+    let t = null;
+    for (const e of events.concat(pre)) {
+      if (e.jobId !== jobId) continue;
+      if (e.type === "TEARDOWN_DONE") t = e;
+      else if (e.type === "PICKUP_DONE") t = null;
+    }
+    return t;
+  };
+  const list = pre.filter(e => e.type === "TEARDOWN_DONE" || lastTeardown(e.jobId));
+  if (!list.length) return { jobs: [] };
   const state = (await s.get(STATE, { type: "json" })) || {};
   const out = [];
   let to = [];
@@ -127,7 +145,7 @@ export async function wastePickup(s, fresh, { pave, organizationId, send, env = 
         if (!jt) throw new Error("JobTread does not know that job any more");
         const who = membershipFor(dispatchName, res.organization && res.organization.memberships && res.organization.memberships.nodes);
         const task = pickTask(jt.tasks && jt.tasks.nodes);
-        const block = calc().wasteTaskText(waste, when(waste.lastAt));
+        const block = calc().wasteTaskText(waste, when(waste.lastAt), (lastTeardown(jobId) || {}).items || []);
         if (task) {
           const ids = new Set(((task.assignedMemberships && task.assignedMemberships.nodes) || []).map(m => m.id));
           if (who) ids.add(who.id);
@@ -159,6 +177,7 @@ export async function wastePickup(s, fresh, { pave, organizationId, send, env = 
       try {
         const m = dispatchMessage({ job: job.name, number: job.number, address: job.address, waste, by, taskNote,
           edited: mine.some(e => e.type === "WASTE_EDIT"),
+          teardown: mine.some(e => e.type === "TEARDOWN_DONE"), pickup: (lastTeardown(jobId) || {}).items || [],
           jtUrl: job.jobtreadId ? "https://app.jobtread.com/jobs/" + job.jobtreadId : "" });
         await send({ to: to.join(", "), subject: m.subject, text: m.text, html: m.html, by: by || "shop" });
         r.emailed = true;
