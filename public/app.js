@@ -675,6 +675,18 @@ function derive() {
 
   for (const raw of EV) {
     const e = raw.itemId && stockById.has(raw.itemId) ? asCounted(raw, stockById) : raw;
+    /* LOAD YOUR TRUCK (Jen, 18 Dec). Whoever moves something off site tracks
+       it. A line tapped "In my truck" goes back as an ordinary RETURN (or
+       REPAIR / CLEAN_NEEDED) marked fromAside, and comes off the pile waiting
+       for pickup by that much. Whatever is left keeps waiting. */
+    if (e.fromAside && e.jobId && aside.has(e.jobId) && (e.type === 'RETURN' || e.type === 'REPAIR' || e.type === 'CLEAN_NEEDED')) {
+      const m = aside.get(e.jobId), cur = m.get(e.itemId);
+      if (cur) {
+        cur.qty = Math.round((cur.qty - (unitById.has(e.itemId) ? 1 : (Number(e.qty) || 0))) * 10000) / 10000;
+        if (cur.qty <= 0.0001) m.delete(e.itemId);
+        if (!m.size) aside.delete(e.jobId);
+      }
+    }
     switch (e.type) {
 
       case 'ISSUE': {
@@ -893,8 +905,28 @@ function derive() {
         break;
       }
       case 'TEARDOWN_DONE':
-        teardown.set(e.jobId, { at: e.at, by: e.by || '' });
+        /* All of it went in the site lead's truck: the job is fully torn
+           down, nothing waits, and it never shows on Equipment pickup. */
+        if (e.allTaken) {
+          aside.delete(e.jobId); teardown.delete(e.jobId);
+          pickedUp.set(e.jobId, { at: e.at, by: e.by || '', allTaken: true });
+        } else teardown.set(e.jobId, { at: e.at, by: e.by || '', where: e.where || '', whereNote: e.whereNote || '' });
         break;
+      /* One trip of an equipment pickup that could not take it all (Jen,
+         18 Dec). What went in the truck came back as its own movements; what
+         was marked missing stays on the job, flagged, like PICKUP_DONE. */
+      case 'PICKUP_TRIP': {
+        const m = aside.get(e.jobId);
+        for (const x of (e.missing || [])) {
+          if (m) m.delete(x.itemId);
+          if (!pickupMissing.has(e.jobId)) pickupMissing.set(e.jobId, new Map());
+          pickupMissing.get(e.jobId).set(x.itemId, { qty: x.qty, at: e.at, by: e.by || '' });
+        }
+        if (m && !m.size) aside.delete(e.jobId);
+        const t = teardown.get(e.jobId);
+        if (t) t.trips = (t.trips || 0) + 1;
+        break;
+      }
       case 'PICKUP_DONE': {
         aside.delete(e.jobId);
         teardown.delete(e.jobId);
@@ -2212,7 +2244,7 @@ function reportProblem(err, where) {
     reported.add(key); lastReport = Date.now();
     fetch('/api/sync?report=1', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ message, where: String(where || '') + (err && err.stack ? ' | ' + String(err.stack).split('\n').slice(0, 3).join(' / ') : ''),
-        route: location.hash, app: 'am-inv-v116', device: navigator.userAgent.slice(0, 120) }) }).catch(() => {});
+        route: location.hash, app: 'am-inv-v117', device: navigator.userAgent.slice(0, 120) }) }).catch(() => {});
   } catch (e) {}
 }
 AM.reportProblem = reportProblem;

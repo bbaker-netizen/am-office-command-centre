@@ -252,7 +252,7 @@ export default async (req) => {
     /* A load of waste logged or changed (Jen, 11 Dec): fill in the job's
        garbage pickup task in JobTread and tell dispatch. Never holds up the
        phone: a JobTread problem is caught, logged and emailed. */
-    const waste = incoming.filter(e => e && fresh.has(e.id) && (e.type === "WASTE" || e.type === "WASTE_EDIT" || e.type === "TEARDOWN_DONE"))
+    const waste = incoming.filter(e => e && fresh.has(e.id) && (e.type === "WASTE" || e.type === "WASTE_EDIT" || e.type === "TEARDOWN_DONE" || e.type === "PICKUP_TRIP"))
       .map(e => ({ ...e, ...(by && !e.by ? { by } : {}) }));
     if (waste.length) {
       try {
@@ -263,7 +263,7 @@ export default async (req) => {
 
     /* Something missing at equipment pickup (Jen, 17 Dec): email Jen and
        the job's PM. */
-    const picked = incoming.filter(e => e && fresh.has(e.id) && e.type === "PICKUP_DONE" && (e.missing || []).length)
+    const picked = incoming.filter(e => e && fresh.has(e.id) && (e.type === "PICKUP_DONE" || e.type === "PICKUP_TRIP") && (e.missing || []).length)
       .map(e => ({ ...e, ...(by && !e.by ? { by } : {}) }));
     if (picked.length) {
       try {

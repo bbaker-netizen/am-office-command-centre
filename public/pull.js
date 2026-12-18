@@ -143,9 +143,13 @@
   /* A field name with stars in front (Jen, 14 Dec) keeps the match it had
      without them. The server takes them off; this covers a sheet read before. */
   const bareKey = k => String(k || '').replace(/^[\s*\u2605\u2606\u2B50]+/, '').trim();
+  /* A tag taken off the list whose mob sheet lines now go to another one
+     (Jen, 18 Dec: SUT-04 is off the list, its lines go to SUT-05). */
+  const RETIRED_TO = { 'SUT-04': 'SUT-05' };
   function matchOf(l) {
     const map = (S.catalog.settings || {}).mobMap || {};
     const m = map[l.key] || map[bareKey(l.key)];
+    if (m && m.itemId && RETIRED_TO[m.itemId]) return { ...m, itemId: RETIRED_TO[m.itemId] };
     if (m) return m;
     return guess(l);
   }

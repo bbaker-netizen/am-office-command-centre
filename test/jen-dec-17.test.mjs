@@ -94,7 +94,7 @@ const stored = [{ id: "w1", type: "WASTE", jobId: "J1", bags: 12, stream: "asbes
 await s.setJSON("ev-index", { months: ["ev-2026-12"] });
 await s.setJSON("ev-2026-12", { events: stored });
 const calls = [], mails = [];
-const pave = async q => { calls.push(q); if (q.job) return { job: { id: "JT1", tasks: { nodes: [] } }, organization: { memberships: { nodes: [{ id: "M1", user: { name: "Hayley Smith" } }] }, taskTypes: { nodes: [] } } }; if (q.createTask) return { createTask: { createdTask: { id: "T" } } }; return {}; };
+const pave = async q => { calls.push(q); if (q.organization && q.organization.memberships) return { organization: { memberships: { nodes: [{ id: "M1", user: { name: "Hayley Smith" } }] } } }; if (q.job) return { job: { id: "JT1", tasks: { nodes: [] } }, organization: { memberships: { nodes: [{ id: "M1", user: { name: "Hayley Smith" } }] }, taskTypes: { nodes: [] } } }; if (q.createTask) return { createTask: { createdTask: { id: "T" } } }; return {}; };
 const env = { WASTE_DISPATCH_EMAIL: "hayley@amabatement.com" };
 let r = await wastePickup(s, stored, { pave, organizationId: "O", send: async m => mails.push(m), env });
 assert.equal(r.jobs.length, 0); assert.equal(mails.length, 0); ok("a load of waste on its own no longer emails Hayley");
