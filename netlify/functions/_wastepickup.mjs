@@ -47,6 +47,33 @@ const when = iso => {
   return (isNaN(d) ? new Date() : d).toLocaleString("en-CA", { timeZone: "America/Edmonton", dateStyle: "medium", timeStyle: "short" });
 };
 
+/* The day a teardown was done, in Edmonton, as YYYY-MM-DD. The pickup task
+   is put on that day so it shows on the schedule, and Hayley moves it to the
+   day the driver goes (Jen, 18 Dec). Pure. */
+export function edmontonDay(iso) {
+  const d = iso ? new Date(iso) : new Date();
+  return (isNaN(d) ? new Date() : d).toLocaleDateString("en-CA", { timeZone: "America/Edmonton" });
+}
+
+/* JobTread hands back at most 100 records a request ("Expected size of 200
+   to be no more than 100", 26-20259, 18 Dec). This asks 100 at a time and
+   follows nextPage until there are no more. build(args) returns the query
+   for one page; pick(res) returns the connection. */
+export async function allPages(pave, build, pick, max = 20) {
+  const nodes = [];
+  let page = null, n = 0, first = null;
+  do {
+    const args = { size: 100 }; if (page) args.page = page;
+    const res = await pave(build(args));
+    if (!first) first = res;
+    const c = pick(res);
+    if (!c) break;
+    nodes.push(...(c.nodes || []));
+    page = c.nextPage || null;
+  } while (page && ++n < max);
+  return { nodes, first };
+}
+
 /* The task to fill in, or null. Pure. */
 export function pickTask(tasks) {
   const list = (tasks || []).filter(t => t && TASK_RE.test(t.name || ""));
@@ -57,26 +84,28 @@ export function pickTask(tasks) {
 }
 
 /* The email to dispatch. Pure. */
-export function dispatchMessage({ job, number, address, waste, by, jtUrl, taskNote, edited, pickup, teardown }) {
+export function dispatchMessage({ job, number, address, waste, by, jtUrl, taskNote, edited, pickup, teardown, trip, where }) {
   const t = waste.totals;
   const row = (label, x) => x.loads ? [label, `${x.bags} bags, ${x.trailers} trailer loads, ${x.heavy ? "HEAVY (wet), needs extra help" : "normal"}`] : null;
   const rows = [
     ["Job", [number, job].filter(Boolean).join(" ")],
     ...(address ? [["Site", address]] : []),
     row("Asbestos", t.asbestos), row("Clean demo", t.clean),
-    ["Logged by", by || "someone on the crew"],
+    ...(where ? [["Where on site", calc().whereWords(where)]] : []),
+    [trip ? "Trip by" : "Logged by", by || "someone on the crew"],
     ["When", when(waste.lastAt)]
   ].filter(Boolean);
   const heavy = t.asbestos.heavy || t.clean.heavy;
   const subject = `Waste pickup${heavy ? " (HEAVY)" : ""}: ${[number, job].filter(Boolean).join(" ")}`;
-  const lead = teardown ? "The site lead finished teardown in the inventory app. This is what is waiting on site for pickup." :
+  const lead = trip ? "A pickup trip took part of it. This is what is still waiting on site for the next trip." :
+    teardown ? "The site lead finished teardown in the inventory app. This is what is waiting on site for pickup." :
     edited ? "The waste on this job was changed in the inventory app. These are the new totals." : "Waste was logged off this job in the inventory app. Totals so far:";
   const back = pickup ? calc().pickupLines(pickup) : [];
   const backTxt = pickup ? `\n\nComing back to the shop:\n${back.length ? back.map(x => "- " + x).join("\n") : "- nothing but the waste"}` : "";
   const backHtml = pickup ? `<p><b>Coming back to the shop</b></p><ul>${back.length ? back.map(x => `<li>${escHtml(x)}</li>`).join("") : "<li>nothing but the waste</li>"}</ul>` : "";
   const tail = [taskNote, jtUrl ? `JobTread: ${jtUrl}` : ""].filter(Boolean).join("\n");
   return {
-    subject: teardown ? subject.replace(/^Waste pickup/, "Pickup ready") : subject,
+    subject: trip ? subject.replace(/^Waste pickup/, "Still waiting for pickup") : teardown ? subject.replace(/^Waste pickup/, "Pickup ready") : subject,
     text: `${lead}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join("\n")}${backTxt}\n\n${tail}`,
     html: `<div style="font-family:Arial;font-size:14px;color:#1a1917;line-height:1.5"><p>${escHtml(lead)}</p><table>${rows.map(([k, v]) =>
       `<tr><td style="padding:2px 12px 2px 0;color:#555">${escHtml(k)}</td><td><b>${escHtml(v)}</b></td></tr>`).join("")}</table>${backHtml}
@@ -96,20 +125,27 @@ export async function wastePickup(s, fresh, { pave, organizationId, send, env = 
   /* Jen, 17 Dec: dispatch hears when the site lead teardown is done, with
      the list waiting for pickup, not on every load of waste. A load logged or
      changed after the teardown is done still updates the task and email. */
-  const pre = (fresh || []).filter(e => e && (e.type === "WASTE" || e.type === "WASTE_EDIT" || e.type === "TEARDOWN_DONE") && e.jobId);
+  /* Jen, 18 Dec: when the site lead takes everything in his own truck the
+     job is fully torn down, so there is no pickup task, no email and no waste
+     log on a task. A pickup trip that leaves something behind updates the
+     task and tells Hayley with only what is left. */
+  const pre = (fresh || []).filter(e => e && (e.type === "WASTE" || e.type === "WASTE_EDIT" || e.type === "TEARDOWN_DONE" || e.type === "PICKUP_TRIP") && e.jobId);
   if (!pre.length) return { jobs: [] };
   const catalog = (await s.get("catalog", { type: "json" })) || {};
-  const events = await allEvents(s);
+  const stored = await allEvents(s);
+  const ids = new Set(stored.map(e => e && e.id).filter(Boolean));
+  const events = stored.concat(pre.filter(e => !e.id || !ids.has(e.id)));
   const lastTeardown = jobId => {
     let t = null;
-    for (const e of events.concat(pre)) {
+    for (const e of events) {
       if (e.jobId !== jobId) continue;
-      if (e.type === "TEARDOWN_DONE") t = e;
+      if (e.type === "TEARDOWN_DONE") t = e.allTaken ? null : { ...e };
+      else if (e.type === "PICKUP_TRIP" && t) t = { ...t, items: e.left || [] };
       else if (e.type === "PICKUP_DONE") t = null;
     }
     return t;
   };
-  const list = pre.filter(e => e.type === "TEARDOWN_DONE" || lastTeardown(e.jobId));
+  const list = pre.filter(e => !(e.type === "TEARDOWN_DONE" && e.allTaken) && lastTeardown(e.jobId));
   if (!list.length) return { jobs: [] };
   const state = (await s.get(STATE, { type: "json" })) || {};
   const out = [];
@@ -122,7 +158,8 @@ export async function wastePickup(s, fresh, { pave, organizationId, send, env = 
   for (const jobId of [...new Set(list.map(e => e.jobId))]) {
     const mine = list.filter(e => e.jobId === jobId);
     const job = (catalog.jobs || []).find(j => j.id === jobId) || {};
-    const waste = calc().wasteOf(events, jobId, catalog);
+    const waste = calc().wasteLeftOf(calc().wasteOf(events, jobId, catalog));
+    const td = lastTeardown(jobId) || {};
     const by = (mine[mine.length - 1] || {}).by || waste.lastBy;
     const r = { jobId, jobtreadId: job.jobtreadId || null, at: now };
     let taskNote = "";
@@ -134,32 +171,44 @@ export async function wastePickup(s, fresh, { pave, organizationId, send, env = 
         taskNote = "JobTread is not connected, so no pickup task was filled in.";
         r.skipped = "not connected";
       } else {
-        const res = await pave({
-          job: { $: { id: job.jobtreadId }, id: {}, number: {}, name: {},
-            tasks: { $: { size: 100 }, nodes: { id: {}, name: {}, description: {}, progress: {}, assignedMemberships: { $: { size: 20 }, nodes: { id: {} } } } } },
-          organization: { $: { id: organizationId },
-            memberships: { $: { size: 200 }, nodes: { id: {}, role: { name: {} }, user: { name: {} } } },
-            taskTypes: { $: { size: 50 }, nodes: { id: {}, name: {} } } }
-        });
-        const jt = res && res.job;
+        /* 100 at a time, paged. A&M has about 190 JobTread users, and
+           JobTread refuses any request for more than 100. */
+        const taskQ = { id: {}, name: {}, description: {}, progress: {}, startDate: {}, endDate: {}, assignedMemberships: { $: { size: 20 }, nodes: { id: {} } } };
+        const tk = await allPages(pave,
+          args => ({ job: { $: { id: job.jobtreadId }, id: {}, number: {}, name: {}, tasks: { $: args, nextPage: {}, nodes: taskQ } },
+            organization: { $: { id: organizationId }, taskTypes: { $: { size: 50 }, nodes: { id: {}, name: {} } } } }),
+          res => res && res.job && res.job.tasks);
+        const jt = tk.first && tk.first.job;
         if (!jt) throw new Error("JobTread does not know that job any more");
-        const who = membershipFor(dispatchName, res.organization && res.organization.memberships && res.organization.memberships.nodes);
-        const task = pickTask(jt.tasks && jt.tasks.nodes);
-        const block = calc().wasteTaskText(waste, when(waste.lastAt), (lastTeardown(jobId) || {}).items || []);
+        const mb = await allPages(pave,
+          args => ({ organization: { $: { id: organizationId }, memberships: { $: args, nextPage: {}, nodes: { id: {}, role: { name: {} }, user: { name: {} } } } } }),
+          res => res && res.organization && res.organization.memberships);
+        const who = membershipFor(dispatchName, mb.nodes);
+        const task = pickTask(tk.nodes);
+        const block = calc().wasteTaskText(waste, when(waste.lastAt), td.items || [], td.where || "");
+        const day = edmontonDay(td.at || now);
+        /* Hayley is the dispatcher and picks the driver. Assigning her, with
+           notify on, puts it on her list and JobTread alerts her; she
+           reassigns it to the driver. A pickup task lands in the middle of a
+           job, so it cannot just sit unassigned. */
         if (task) {
           const ids = new Set(((task.assignedMemberships && task.assignedMemberships.nodes) || []).map(m => m.id));
+          const adding = who && !ids.has(who.id);
           if (who) ids.add(who.id);
-          await pave({ updateTask: { $: { id: task.id, description: calc().mergeTaskDescription(task.description, block), assignedMembershipIds: [...ids] } } });
-          r.taskId = task.id; r.action = "updated";
+          await pave({ updateTask: { $: { id: task.id, description: calc().mergeTaskDescription(task.description, block), assignedMembershipIds: [...ids],
+            ...(adding ? { notify: true } : {}),
+            ...(task.startDate ? {} : { startDate: day, endDate: day }) } } });
+          r.taskId = task.id; r.action = "updated"; r.date = task.startDate || day;
         } else {
-          const type = ((res.organization.taskTypes && res.organization.taskTypes.nodes) || []).find(t => /demobili/i.test(t.name || ""));
+          const type = (((tk.first.organization || {}).taskTypes || {}).nodes || []).find(t => /demobili/i.test(t.name || ""));
           const c = await pave({ createTask: { $: { targetId: jt.id, targetType: "job", name: TASK_NAME, description: block,
+            startDate: day, endDate: day, notify: true,
             assignedMembershipIds: who ? [who.id] : [], ...(type ? { taskTypeId: type.id } : {}) }, createdTask: { id: {} } } });
-          r.taskId = c && c.createTask && c.createTask.createdTask && c.createTask.createdTask.id; r.action = "created";
+          r.taskId = c && c.createTask && c.createTask.createdTask && c.createTask.createdTask.id; r.action = "created"; r.date = day;
         }
         r.dispatcher = who ? who.user.name : null;
-        taskNote = `The "${task ? task.name : TASK_NAME}" task on the job was ${r.action === "created" ? "made" : "filled in"}` +
-          (who ? ` and ${who.user.name} is on it.` : `. Nobody called "${dispatchName}" is a JobTread user, so nobody was added to the task. Set WASTE_DISPATCH_NAME in Netlify to the dispatcher's JobTread name.`);
+        taskNote = `The "${task ? task.name : TASK_NAME}" task on the job was ${r.action === "created" ? "made" : "filled in"} (on the schedule for ${r.date})` +
+          (who ? ` and ${who.user.name} is on it to pick the driver.` : `. Nobody called "${dispatchName}" is a JobTread user, so nobody was added to the task. Set WASTE_DISPATCH_NAME in Netlify to the dispatcher's JobTread name.`);
         try {
           const logDoc = (await s.get("jobtread-log", { type: "json" })) || { entries: [] };
           logDoc.entries.unshift({ at: now, action: r.action === "created" ? "createTask waste pickup" : "updateTask waste pickup", by: by || "shop", jobId: jt.id,
@@ -177,7 +226,8 @@ export async function wastePickup(s, fresh, { pave, organizationId, send, env = 
       try {
         const m = dispatchMessage({ job: job.name, number: job.number, address: job.address, waste, by, taskNote,
           edited: mine.some(e => e.type === "WASTE_EDIT"),
-          teardown: mine.some(e => e.type === "TEARDOWN_DONE"), pickup: (lastTeardown(jobId) || {}).items || [],
+          teardown: mine.some(e => e.type === "TEARDOWN_DONE"), trip: mine.some(e => e.type === "PICKUP_TRIP") && !mine.some(e => e.type === "TEARDOWN_DONE"),
+          pickup: td.items || [], where: td.where || "",
           jtUrl: job.jobtreadId ? "https://app.jobtread.com/jobs/" + job.jobtreadId : "" });
         await send({ to: to.join(", "), subject: m.subject, text: m.text, html: m.html, by: by || "shop" });
         r.emailed = true;

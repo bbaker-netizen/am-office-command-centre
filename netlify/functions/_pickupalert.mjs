@@ -52,7 +52,7 @@ export function missingMessage({ number, job, address, missing, by, at, pm, pmFo
 }
 
 export async function pickupMissing(s, fresh, { pave, send, env = process.env }) {
-  const list = (fresh || []).filter(e => e && e.type === "PICKUP_DONE" && e.jobId && (e.missing || []).length);
+  const list = (fresh || []).filter(e => e && (e.type === "PICKUP_DONE" || e.type === "PICKUP_TRIP") && e.jobId && (e.missing || []).length);
   if (!list.length || !send) return { sent: 0 };
   const catalog = (await s.get("catalog", { type: "json" })) || {};
   let accounts = null;

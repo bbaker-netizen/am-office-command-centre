@@ -1001,3 +1001,15 @@ button, .btn, .btn-ghost, .btn-alt, [role="button"] { -webkit-tap-highlight-colo
 .pl-star { color: #329dbb; }
 .ev-void td, .ev-void { text-decoration: line-through; opacity: .6; }
 .tf-flag { background: #fff4e5; padding: 10px; border-radius: 6px; margin: 8px 0; }
+
+/* Load your truck and box quick buttons (Jen, 18 Dec) */
+.lt-list { margin: 10px 0; max-height: 55vh; overflow-y: auto; }
+.lt-row { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.lt-row.done { opacity: .85; }
+.lt-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.lt-btns .chip { min-height: 44px; }
+.lt-btns .chip.on.warn { background: #c0392b; border-color: #c0392b; color: #fff; }
+.lt-all { gap: 8px; flex-wrap: wrap; }
+.lt-where { margin: 10px 0; }
+.ret-sub { margin: 14px 0 4px; font-size: 15px; color: var(--ink, #1a1917); }
+.lt-btns .chip.on { background: var(--brand-deep); color: #fff; border-color: var(--brand-deep); }

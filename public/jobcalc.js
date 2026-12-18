@@ -75,6 +75,7 @@
      question as normal. */
   function wasteOf(events, jobId, catalog) {
     const loads = new Map();
+    const trips = [];
     for (const e of effective(catalog, events).slice().sort(byAt)) {
       if (e.jobId !== jobId) continue;
       if (e.type === 'WASTE') {
@@ -86,6 +87,10 @@
           bin: e.bin === 'site' ? 'site' : 'shop',
           edits: []
         });
+      } else if (e.type === 'WASTE_TRIP') {
+        /* Jen, 18 Dec: waste often goes back in more than one load. The log
+           keeps the full count; a trip only says how much went on it. */
+        trips.push({ at: e.at, by: e.by || '', stream: e.stream === 'clean' ? 'clean' : 'asbestos', bags: Number(e.bags) || 0, trailers: Number(e.trailers) || 0 });
       } else if (e.type === 'WASTE_EDIT' && loads.has(e.wasteId)) {
         const l = loads.get(e.wasteId);
         if (e.remove) { l.removed = { at: e.at, by: e.by || '' }; continue; }
@@ -107,8 +112,21 @@
       if (l.weight === 'heavy') { t.heavy = true; t.heavyBags += l.bags; t.heavyTrailers += l.trailers; }
     }
     for (const k of ['asbestos', 'clean']) { totals[k].bags = r2(totals[k].bags); totals[k].trailers = r2(totals[k].trailers); }
+    /* What is still on site: the full count less every trip so far, never
+       below nothing. The heavy part is kept to what is left. */
+    const left = {};
+    for (const k of ['asbestos', 'clean']) {
+      const t = totals[k];
+      const tb = trips.filter(x => x.stream === k).reduce((a, x) => a + x.bags, 0);
+      const tt = trips.filter(x => x.stream === k).reduce((a, x) => a + x.trailers, 0);
+      const bags = r2(Math.max(0, t.bags - tb)), trailers = r2(Math.max(0, t.trailers - tt));
+      left[k] = { ...t, bags, trailers, heavyBags: Math.min(t.heavyBags, bags), heavyTrailers: Math.min(t.heavyTrailers, trailers),
+        takenBags: r2(tb), takenTrailers: r2(tt), loads: t.loads && (bags > 0 || trailers > 0) ? t.loads : 0 };
+      left[k].heavy = t.heavy && (left[k].heavyBags > 0 || left[k].heavyTrailers > 0 || (t.heavyBags === 0 && t.heavyTrailers === 0));
+    }
     return {
-      loads: live, removed: [...loads.values()].filter(l => l.removed), totals,
+      loads: live, removed: [...loads.values()].filter(l => l.removed), totals, left, trips,
+      leftAny: ['asbestos', 'clean'].some(k => left[k].bags > 0 || left[k].trailers > 0),
       bags: r2(totals.asbestos.bags + totals.clean.bags),
       trailers: r2(totals.asbestos.trailers + totals.clean.trailers),
       lastAt: live.reduce((m, l) => (l.at > m ? l.at : m), ''),
@@ -221,7 +239,17 @@
     });
   }
 
-  function wasteTaskText(w, whenWords, pickup) {
+  /* The same shape as wasteOf, counting only what is still on site, for the
+     pickup task and the dispatch email. */
+  function wasteLeftOf(w) {
+    if (!w || !w.left) return w;
+    return { ...w, totals: w.left, bags: r2(w.left.asbestos.bags + w.left.clean.bags), trailers: r2(w.left.asbestos.trailers + w.left.clean.trailers) };
+  }
+
+  const WHERE = { inside: 'Inside', garage: 'Garage', porch: 'Porch', backyard: 'Backyard', other: 'Other, see the picture on the job in JobTread' };
+  function whereWords(where) { return WHERE[where] || (where ? String(where) : ''); }
+
+  function wasteTaskText(w, whenWords, pickup, where) {
     const line = (label, t) => {
       if (!t.loads) return null;
       const bits = [];
@@ -236,7 +264,8 @@
     const rows = [line('Asbestos', w.totals.asbestos), line('Clean demo', w.totals.clean)].filter(Boolean);
     const back = pickupLines(pickup);
     const pick = pickup ? ['', 'Waiting for pickup, coming back to the shop:', ...(back.length ? back.map(x => '- ' + x) : ['- nothing but the waste'])] : [];
-    return [BLOCK_START, ...(rows.length ? rows : ['No waste logged.']), ...pick, `Last updated ${whenWords || ''}`.trim(), BLOCK_END].join('\n');
+    if (pickup && where) pick.push('Where it is on site: ' + whereWords(where));
+    return [BLOCK_START, ...(rows.length ? rows : [w.trips && w.trips.length ? 'No waste left on site.' : 'No waste logged.']), ...pick, `Last updated ${whenWords || ''}`.trim(), BLOCK_END].join('\n');
   }
 
   /* Puts the app's block into whatever the task already says, replacing the
@@ -416,7 +445,7 @@
     return item && Number(item.price) > 0 ? r4(item.price) : null;
   }
 
-  const api = { pickupLines, boxSingle, LENGTH_UNITS, effective, voidState, mergeMap, wasteOf, disposalOf, binPickups, binSettings, wasteTaskText, mergeTaskDescription, jobCost, unitCostNow, BLOCK_START, BLOCK_END };
+  const api = { wasteLeftOf, whereWords, pickupLines, boxSingle, LENGTH_UNITS, effective, voidState, mergeMap, wasteOf, disposalOf, binPickups, binSettings, wasteTaskText, mergeTaskDescription, jobCost, unitCostNow, BLOCK_START, BLOCK_END };
   root.AMJobCalc = api;
   if (root.AM) root.AM.calc = api;
 })(typeof window !== 'undefined' ? window : globalThis);
