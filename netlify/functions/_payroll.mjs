@@ -91,6 +91,29 @@ export const DEFAULTS = {
    line, no city accounts. Used to show the entry when none is chosen. */
 export const DEFAULT_ACCOUNTS = { Demolition: "51100 Demo labour", Asbestos: "53100 Asbestos labour", Lead: "54100 Lead labour", Mould: "55100 Mould labour", Sampling: "56100 Sampling labour", Restoration: "59100 Mitigation labour" };
 export const DEFAULT_CREDIT = "67000 Payroll Expenses";
+/* Pick A&M's labour accounts out of QuickBooks by their numbers, for any
+   service line (and the payroll expense account) not chosen by hand under
+   Payroll settings (2026-12-21, so posting works without setting it up).
+   A choice made by hand always wins. `accounts` is QuickBooks' Account list. */
+export function autoAccounts(settings, accounts) {
+  const out = { ...settings, map: { ...(settings.map || {}) }, auto: [] };
+  const byNum = n => {
+    const hits = (accounts || []).filter(a => a && a.Active !== false && (String(a.AcctNum || "") === n || new RegExp("^" + n + "\\b").test(String(a.Name || "")) || new RegExp("^" + n + "\\b").test(String(a.FullyQualifiedName || ""))));
+    return hits.find(a => /cost of goods sold/i.test(a.AccountType || "")) || hits[0] || null;
+  };
+  const label = a => (a.AcctNum && !String(a.Name).startsWith(a.AcctNum) ? a.AcctNum + " " : "") + (a.FullyQualifiedName || a.Name);
+  for (const b of COS_BUCKETS) {
+    if (out.map[b] && out.map[b].accountId) continue;
+    const n = (DEFAULT_ACCOUNTS[b.split(" ")[0]] || "").split(" ")[0];
+    const a = n && byNum(n);
+    if (a) { out.map[b] = { ...(out.map[b] || {}), accountId: a.Id, accountName: label(a), auto: true }; out.auto.push(b); }
+  }
+  if (!(out.credit && out.credit.accountId)) {
+    const a = byNum(DEFAULT_CREDIT.split(" ")[0]);
+    if (a) { out.credit = { ...(out.credit || {}), accountId: a.Id, accountName: label(a), auto: true }; out.auto.push("Payroll expense"); }
+  }
+  return out;
+}
 const SALARIED_2026_12_21 = { "Amir Faiz": "Salaried", "Patrick Brost": "Salaried", "Edgar Brichaux": "Salaried", "Do Hyun Kang": "Salaried", "Dennis Vries": "Salaried", "Brenda Williams": "Salaried" };
 /* TEST jobs (99-00001 and the like) are never real work. */
 export const isTestJob = number => /^99-/.test(String(number || ""));

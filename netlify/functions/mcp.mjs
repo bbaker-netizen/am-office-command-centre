@@ -16,10 +16,14 @@
    areas, their level, their assistant). Nothing here sends email, pays anyone
    or changes a JobTread field. The tools: who_am_i, find_jobs, get_job,
    estimating_board, take_estimate, let_go_of_estimate, my_day,
-   add_to_my_list, tick_off_my_list. */
+   add_to_my_list, tick_off_my_list, list_inventory_items, job_material_cost.
+   2026-12-21, for people who see Money: money_summary, receivables,
+   payables, profit_and_loss. Intuit's own Claude connector does not work for
+   Canadian companies, so Claude reads A&M's QuickBooks here, through the
+   app's own Intuit link. Read only: nothing is posted, paid or changed. */
 
 import { authStore, readToken, signToken } from "./_auth.mjs";
-import { readAccounts, accountToken, accountGate } from "./_accounts.mjs";
+import { readAccounts, accountToken, accountGate, sees } from "./_accounts.mjs";
 import { withLock } from "./_lock.mjs";
 import {
   ACCESS_SECONDS, CODE_MS, SCOPE, siteUrl, resourceUrl, protectedResource, authServer, wwwAuthenticate,
@@ -48,7 +52,7 @@ label{display:block;font-size:13px;margin:12px 0 4px;color:#4a4844}input[type=em
 .go{background:#1a1917;color:#fff}.no{background:#fff;color:#1a1917}.err{background:#fdecea;color:#8a2a1c;padding:10px 12px;border-radius:4px}.sm{font-size:12.5px;color:#6b6862}ul{padding-left:20px}</style></head>
 <body><div class="bar">A<b>&amp;</b>M <span style="font-weight:400;font-size:15px">Office Command Centre</span></div><main>${body}</main></body></html>`, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'" } });
 }
-const CAN = `<ul><li>Find and read jobs, quotes and the estimating board</li><li>See who has taken which estimate, and take or let go of one as you</li><li>Read your My day: your hit list, emails that need you, today's meetings</li><li>Add to and tick off your hit list</li></ul>
+const CAN = `<ul><li>Find and read jobs, quotes and the estimating board</li><li>If you see Money: read QuickBooks (who owes us, who we owe, profit and loss), read only</li><li>See who has taken which estimate, and take or let go of one as you</li><li>Read your My day: your hit list, emails that need you, today's meetings</li><li>Add to and tick off your hit list</li></ul>
 <p>It sees only what you see in the command centre. It cannot send email, pay anyone, or change job fields in JobTread.</p>`;
 function signInForm(p, client, message) {
   const host = (() => { try { return new URL(p.redirect_uri).host; } catch (e) { return ""; } })();
@@ -155,10 +159,20 @@ const stageOf = st => Object.keys(STAGE).find(k => STAGE[k].includes(st)) || "";
 const fieldsOf = j => { const o = {}; for (const x of (j.customFieldValues && j.customFieldValues.nodes) || []) { const k = x.customField && x.customField.name; if (k && o[k] === undefined) o[k] = x.value; } return o; };
 const brief = (j, claims) => { const f = fieldsOf(j), c = claims && claims[j.id]; return { id: j.id, number: j.number, name: j.name, client: (j.location && j.location.account && j.location.account.name) || "", address: (j.location && j.location.address) || "", status: f.Status || "", projectManager: f["Project Manager"] || "", bidDue: f["Bid Due Date and Time"] || "", siteVisit: f["Site Visit Date and Time"] || "", takenBy: c ? c.by + " (" + c.at + ")" : "" }; };
 
-function toolsFor() {
+/* The QuickBooks tools, for people who see Money (2026-12-21). */
+const MONEY_TOOLS = ["money_summary", "receivables", "payables", "profit_and_loss"];
+export function toolsFor(me) {
+  const all = allTools();
+  return me && sees(me, "money") ? all : all.filter(t => !MONEY_TOOLS.includes(t.name));
+}
+function allTools() {
   const str = (d) => ({ type: "string", description: d });
   const ro = { readOnlyHint: true, openWorldHint: false };
   return [
+    { name: "money_summary", title: "Money summary", description: "A&M's money position from QuickBooks, read only: cash (QuickBooks or the figure Craig typed, whichever is newer, with its date), who owes us and who we owe by how late, profit and loss for the fiscal year to date (fiscal year starts 1 April), and current assets against current liabilities. Canadian dollars. Says when the gross margin is overstated because wages sit in overhead.", inputSchema: { type: "object", properties: {} }, annotations: ro },
+    { name: "receivables", title: "Who owes us", description: "Money owed to A&M, from QuickBooks, read only. With nothing given: every customer with a balance, latest first by how much is late. Give a customer (part of the name) or an invoice or job number (for example PRO-26-00109 or 26-00109) to get each open invoice with its date, due date, open amount and days late. Invoices with HB in the number are holdback.", inputSchema: { type: "object", properties: { customer: str("Part of the customer name, optional"), invoice: str("Invoice or job number, optional"), late_only: { type: "boolean", description: "Only invoices past their due date" } } }, annotations: ro },
+    { name: "payables", title: "Who we owe", description: "Money A&M owes suppliers and subcontractors, from QuickBooks, read only. With nothing given: every supplier with a balance, most late first. Give a supplier (part of the name) or a bill number to get each open bill with its date, due date, open amount and days late. Bills entered late into QuickBooks can show as not yet due.", inputSchema: { type: "object", properties: { supplier: str("Part of the supplier name, optional"), bill: str("Bill number, optional"), late_only: { type: "boolean", description: "Only bills past their due date" } } }, annotations: ro },
+    { name: "profit_and_loss", title: "Profit and loss", description: "Profit and loss from QuickBooks for a date range, read only, accrual basis. Default is the fiscal year to date (from 1 April). Returns income, cost of sales, gross profit, expenses, and every account line with its amount; give account to keep only lines whose name contains it (for example 53100, labour, 67000).", inputSchema: { type: "object", properties: { start: str("YYYY-MM-DD, optional"), end: str("YYYY-MM-DD, optional"), account: str("Part of an account name or number, optional") } }, annotations: ro },
     { name: "who_am_i", title: "Who am I", description: "The person this connection is signed in as, and what they can see and do in the A&M command centre.", inputSchema: { type: "object", properties: {} }, annotations: ro },
     { name: "find_jobs", title: "Find jobs", description: "Search A&M's open JobTread jobs by job number, name, client or address. Returns status, project manager, bid due date, site visit and who has taken the estimate.", inputSchema: { type: "object", properties: { query: str("Words to look for, for example 26-00140, a client or a street"), limit: { type: "number", description: "At most this many, default 15" } }, required: ["query"] }, annotations: ro },
     { name: "get_job", title: "Get a job", description: "Everything the command centre knows about one job: its JobTread fields, quotes, and who has taken the estimate.", inputSchema: { type: "object", properties: { job: str("Job number (26-00140) or JobTread job id") }, required: ["job"] }, annotations: ro },
@@ -194,6 +208,53 @@ function findJob(nodes, q) {
   return nodes.find(j => String(j.number).toLowerCase() === t || j.id.toLowerCase() === t) || null;
 }
 const daysTo = d => { const x = Date.parse(String(d || "").slice(0, 10)); return isNaN(x) ? null : Math.round((x - Date.parse(new Date().toISOString().slice(0, 10))) / 86400000); };
+
+/* ---------------------------------------------------- QuickBooks, read only */
+const r2 = x => x == null ? null : Math.round(Number(x) * 100) / 100;
+const daysLate = (due, today) => { const d = Date.parse(String(due || "").slice(0, 10)), t = Date.parse(today); return isNaN(d) || isNaN(t) ? null : Math.max(0, Math.round((t - d) / 86400000)); };
+const has = (hay, needle) => String(hay || "").toLowerCase().replace(/[^a-z0-9]/g, "").includes(String(needle || "").toLowerCase().replace(/[^a-z0-9]/g, ""));
+export async function moneyTool(name, A, tok) {
+  if (name === "money_summary") {
+    const m = await asPerson(commandHandler, tok, "/api/command?part=money");
+    const pl = m.pl || {}, bs = m.bs || {};
+    const overstated = pl.payroll != null && pl.labour != null && pl.payroll > 1.5 * (pl.labour || 0);
+    const top = (aging, k) => (aging && aging.list || []).slice().sort((a, b) => b.late - a.late || b.total - a.total).slice(0, 10).map(x => ({ [k]: x.name, total: r2(x.total), late: r2(x.late), over90: r2(x.b["91+"]) }));
+    return {
+      asOf: m.asOf, fiscalYearStart: m.fyStart, currency: "CAD",
+      cash: m.cash ? { amount: r2(m.cash.amount), from: m.cash.source === "you" ? "typed in by Craig" : "QuickBooks", date: m.cash.date || null, note: "BMO does not feed QuickBooks; it is imported by hand on Tuesdays, so the QuickBooks figure is as of the last import." } : null,
+      receivables: m.ar ? { total: r2(m.ar.tot.Total), current: r2(m.ar.tot.Current), late: r2(m.ar.tot.Late), buckets: m.ar.tot, worstLate: top(m.ar, "customer") } : null,
+      payables: m.ap ? { total: r2(m.ap.tot.Total), current: r2(m.ap.tot.Current), late: r2(m.ap.tot.Late), buckets: m.ap.tot, worstLate: top(m.ap, "supplier") } : null,
+      profitAndLossYearToDate: { income: r2(pl.income), costOfSales: r2(pl.cogs), grossProfit: r2(pl.gp), grossMarginPercent: pl.income ? r2(pl.gp / pl.income * 100) : null, expenses: r2(pl.expenses), payrollInOverhead: r2(pl.payroll), labourInCostOfSales: r2(pl.labour),
+        warning: overstated ? "Gross margin is overstated: wages sit in overhead (account 67000) instead of job labour. Do not price work from this margin." : "" },
+      balanceSheet: { currentAssets: r2(bs.currentAssets), currentLiabilities: r2(bs.currentLiabilities), workingCapital: r2(bs.wc), currentRatio: bs.ratio, holdbacksReceivable: r2(bs.holdbacks) },
+      missing: [...(bs.missing || []), ...(pl.missing || [])]
+    };
+  }
+  if (name === "receivables" || name === "payables") {
+    const ar = name === "receivables", who = ar ? A.customer : A.supplier, num = ar ? A.invoice : A.bill;
+    if (!who && !num && !A.late_only) {
+      const m = await asPerson(commandHandler, tok, "/api/command?part=money");
+      const aging = ar ? m.ar : m.ap;
+      return { asOf: m.asOf, total: r2(aging.tot.Total), late: r2(aging.tot.Late), [ar ? "customers" : "suppliers"]: aging.list.slice().sort((a, b) => b.late - a.late || b.total - a.total).map(x => ({ name: x.name, total: r2(x.total), current: r2(x.b.Current), d1to30: r2(x.b["1-30"]), d31to60: r2(x.b["31-60"]), d61to90: r2(x.b["61-90"]), over90: r2(x.b["91+"]) })) };
+    }
+    const d = await asPerson(commandHandler, tok, "/api/command?part=books&view=" + (ar ? "invoices" : "bills"));
+    const today = d.asOf;
+    const rows = (ar ? d.invoices : d.bills).filter(x => (!who || has(ar ? x.customer : x.vendor, who)) && (!num || has(x.num, num)))
+      .map(x => ({ [ar ? "customer" : "supplier"]: ar ? x.customer : x.vendor, type: x.type, number: x.num, date: x.date, due: x.due, amount: r2(x.amount), open: r2(x.open), daysLate: daysLate(x.due, today), ...(ar ? { holdback: /HB/i.test(x.num) } : {}) }))
+      .filter(x => !A.late_only || x.daysLate > 0)
+      .sort((a, b) => (b.daysLate || 0) - (a.daysLate || 0));
+    return { asOf: today, count: rows.length, totalOpen: r2(rows.reduce((t, x) => t + (x.open || 0), 0)), [ar ? "invoices" : "bills"]: rows.slice(0, 200) };
+  }
+  if (name === "profit_and_loss") {
+    const q = new URLSearchParams({ part: "books", view: "pl" });
+    if (A.start) q.set("start", String(A.start)); if (A.end) q.set("end", String(A.end));
+    const d = await asPerson(commandHandler, tok, "/api/command?" + q.toString());
+    const lines = Object.entries(d.lines || {}).filter(([k]) => !A.account || has(k, A.account)).map(([account, amount]) => ({ account, amount: r2(amount) }));
+    const p = d.summary || {};
+    return { start: d.start, end: d.end, basis: "accrual", currency: "CAD", income: r2(p.income), costOfSales: r2(p.cogs), grossProfit: r2(p.gp), expenses: r2(p.expenses), lines };
+  }
+  throw new Error("Unknown tool " + name + ".");
+}
 
 async function runTool(name, args, tok, me) {
   const A = args || {};
@@ -237,6 +298,7 @@ async function runTool(name, args, tok, me) {
     await asPerson(assistantHandler, tok, "/api/assistant", { action: "tick", id: String(A.item_id || "") });
     return { ticked: A.item_id };
   }
+  if (MONEY_TOOLS.includes(name)) return await moneyTool(name, A, tok);
   if (name === "job_material_cost") {
     return await asPerson(commandHandler, tok, "/api/command?part=jobcost&job=" + encodeURIComponent(String(A.job || "")));
   }
@@ -260,13 +322,13 @@ async function rpc(msg, tok, me) {
   if (msg.method === "initialize") {
     const asked = msg.params && msg.params.protocolVersion;
     return ok({ protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[1], capabilities: { tools: { listChanged: false } }, serverInfo: { name: "am-command-centre", title: "A&M Office Command Centre", version: "1.0.0" },
-      instructions: `You are connected to the A&M Abatement Services command centre as ${me.name}. Everything here is what ${me.name.split(" ")[0]} can see and do on their own screen. Before starting work on a lead or estimate, check who has taken it (find_jobs or get_job); take_estimate marks it as theirs. Never use take_over unless ${me.name.split(" ")[0]} asked to take it from someone. For anything about the shop's materials or machines (mobilization sheets, orders, what is on the shelf), read list_inventory_items and use its exact names and units. All money is Canadian dollars, before GST unless it says otherwise.` });
+      instructions: `You are connected to the A&M Abatement Services command centre as ${me.name}. Everything here is what ${me.name.split(" ")[0]} can see and do on their own screen. Before starting work on a lead or estimate, check who has taken it (find_jobs or get_job); take_estimate marks it as theirs. Never use take_over unless ${me.name.split(" ")[0]} asked to take it from someone. For anything about the shop's materials or machines (mobilization sheets, orders, what is on the shelf), read list_inventory_items and use its exact names and units.${sees(me, "money") ? " For QuickBooks (cash, who owes us, who we owe, profit and loss) use money_summary, receivables, payables and profit_and_loss: they read A&M's books live and change nothing. If money_summary warns that the gross margin is overstated, say so whenever you quote the margin." : ""} All money is Canadian dollars, before GST unless it says otherwise.` });
   }
   if (msg.method === "ping") return ok({});
-  if (msg.method === "tools/list") return ok({ tools: toolsFor() });
+  if (msg.method === "tools/list") return ok({ tools: toolsFor(me) });
   if (msg.method === "tools/call") {
     const p = msg.params || {};
-    if (!toolsFor().some(t => t.name === p.name)) return fail(-32602, "Unknown tool " + p.name);
+    if (!toolsFor(me).some(t => t.name === p.name)) return fail(-32602, "Unknown tool " + p.name);
     try { const out = await runTool(p.name, p.arguments, tok, me); return ok({ content: [{ type: "text", text: JSON.stringify(out, null, 1) }], structuredContent: out, isError: false }); }
     catch (e) { return ok({ content: [{ type: "text", text: e.message || "That did not work." }], isError: true }); }
   }
