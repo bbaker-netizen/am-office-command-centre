@@ -2244,7 +2244,7 @@ function reportProblem(err, where) {
     reported.add(key); lastReport = Date.now();
     fetch('/api/sync?report=1', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ message, where: String(where || '') + (err && err.stack ? ' | ' + String(err.stack).split('\n').slice(0, 3).join(' / ') : ''),
-        route: location.hash, app: 'am-inv-v118', device: navigator.userAgent.slice(0, 120) }) }).catch(() => {});
+        route: location.hash, app: 'am-inv-v119', device: navigator.userAgent.slice(0, 120) }) }).catch(() => {});
   } catch (e) {}
 }
 AM.reportProblem = reportProblem;

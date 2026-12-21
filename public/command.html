@@ -5206,20 +5206,20 @@ VIEWS.payroll = {
 };
 function pySettings(s){
   const L = PY.lists, sel = (kind, cur, list, attr) => {
-    if(!L) return E(cur ? (cur.name || "") : "") || '<span class="sm">Not chosen</span>';
+    if(!L) return (cur && cur.name ? E(cur.name) + (cur.auto ? ' <span class="sm">(found by its number)</span>' : '') : '') || '<span class="sm">Not chosen</span>';
     return '<select ' + attr + ' style="font:inherit;font-size:13px;padding:5px;max-width:100%"><option value="">' + (kind === "account" ? "Choose an account" : "None") + '</option>' +
       list.map(x => '<option value="' + E(x.id) + '"' + (cur && String(cur.id) === String(x.id) ? " selected" : "") + '>' + E(x.name) + (x.type ? " (" + E(x.type) + ")" : "") + '</option>').join("") + '</select>';
   };
   const m = s.map || {}, c = s.credit;
   let h = '<details class="card wide" data-tour="py-settings" style="margin-top:16px"' + (PY.lists ? " open" : "") + '><summary style="cursor:pointer;font-weight:700">Payroll settings</summary>' +
-    '<p class="lede" style="margin-top:8px">Danielle should check these once. Each bucket needs the QuickBooks labour account it posts to, and the class (service line) and location (city) if your books use them. Last saved by ' + E(s.updatedBy || "nobody yet") + '.</p>';
+    '<p class="lede" style="margin-top:8px">Each bucket posts to its QuickBooks labour account. Any not chosen here is found in QuickBooks by its number (51100 Demo, 53100 Asbestos, 54100 Lead, 55100 Mould, 56100 Sampling, 59100 Mitigation, out of 67000). Choose one here only to use a different account. Last saved by ' + E(s.updatedBy || "nobody yet") + '.</p>';
   if(PY.listsErr) h += failBox(PY.listsErr, "QuickBooks lists");
   if(!L) h += '<button class="btn ghost" data-py-lists>Load accounts and classes from QuickBooks</button>';
   else {
     h += '<div data-py-form class="scroll"><table><thead><tr><th>Bucket</th><th>Account</th><th>Class</th><th>Location</th></tr></thead><tbody>' +
       PY.data.report.cosBuckets.map(b => { const x = m[b] || {};
-        return '<tr><td>' + E(b) + '</td><td>' + sel("account", { id:x.accountId }, L.accounts, 'data-py-map="' + E(b) + ':account"') + '</td><td>' + sel("class", { id:x.classId }, L.classes, 'data-py-map="' + E(b) + ':class"') + '</td><td>' + sel("department", { id:x.departmentId }, L.departments, 'data-py-map="' + E(b) + ':department"') + '</td></tr>'; }).join("") +
-      '<tr><td><b>Comes out of</b><span class="sm">payroll expense</span></td><td>' + sel("account", { id:c && c.accountId }, L.accounts, 'data-py-map="credit:account"') + '</td><td>' + sel("class", { id:c && c.classId }, L.classes, 'data-py-map="credit:class"') + '</td><td></td></tr>' +
+        return '<tr><td>' + E(b) + '</td><td>' + sel("account", { id:x.accountId, name:x.accountName, auto:x.auto }, L && L.accounts, 'data-py-map="' + E(b) + ':account"') + '</td><td>' + sel("class", { id:x.classId }, L.classes, 'data-py-map="' + E(b) + ':class"') + '</td><td>' + sel("department", { id:x.departmentId }, L.departments, 'data-py-map="' + E(b) + ':department"') + '</td></tr>'; }).join("") +
+      '<tr><td><b>Comes out of</b><span class="sm">payroll expense</span></td><td>' + sel("account", { id:c && c.accountId, name:c && c.accountName, auto:c && c.auto }, L.accounts, 'data-py-map="credit:account"') + '</td><td>' + sel("class", { id:c && c.classId }, L.classes, 'data-py-map="credit:class"') + '</td><td></td></tr>' +
       '</tbody></table>' +
       '<div class="ctl" style="margin-top:12px"><label class="fld"><b>First day of a pay period</b><input type="date" data-py-set="anchor" value="' + E(s.anchor) + '"></label>' +
       '<label class="fld"><b>Overtime counts as</b><input type="number" step="0.5" min="1" max="3" data-py-set="otMultiplier" value="' + E(s.otMultiplier) + '"></label></div>' +

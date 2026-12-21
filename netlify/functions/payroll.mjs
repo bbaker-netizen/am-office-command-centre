@@ -26,7 +26,7 @@
 import { getStore } from "@netlify/blobs";
 import { accountGate, sees, canEdit } from "./_accounts.mjs";
 import { query, qboPost, readTokens } from "./_qbo.mjs";
-import { withDefaults, periodFor, buildReport, buildJournal, COS_BUCKETS, POSTED_ELSEWHERE } from "./_payroll.mjs";
+import { withDefaults, periodFor, buildReport, buildJournal, COS_BUCKETS, POSTED_ELSEWHERE, autoAccounts } from "./_payroll.mjs";
 
 const STORE = "am-inventory";
 const PAVE = "https://api.jobtread.com/pave";
@@ -69,6 +69,26 @@ async function readEntries(s, period) {
 }
 
 async function readSettings(s) { return withDefaults(await s.get(SETTINGS_KEY, { type: "json" })); }
+/* Any labour account not chosen by hand is taken from QuickBooks by its
+   number (51100 to 59100, 67000), so the entry can be posted without setting
+   it up first (2026-12-21). The account list is kept six hours. If QuickBooks
+   cannot be read, nothing is filled in and the entry still shows to key by hand. */
+const QBO_ACCOUNTS = "payroll-qbo-accounts";
+async function withAutoAccounts(s, settings) {
+  const missing = COS_BUCKETS.some(b => !(settings.map[b] && settings.map[b].accountId)) || !(settings.credit && settings.credit.accountId);
+  if (!missing) return settings;
+  try {
+    let c = await s.get(QBO_ACCOUNTS, { type: "json" });
+    if (!c || Date.now() - c.at > 6 * 3600000) {
+      const t = await readTokens().catch(() => null);
+      if (!t || !t.refresh_token) return settings;
+      const r = await query("select * from Account where Active = true maxresults 1000");
+      c = { at: Date.now(), accounts: ((r && r.QueryResponse && r.QueryResponse.Account) || []).map(a => ({ Id: a.Id, Name: a.Name, AcctNum: a.AcctNum || "", FullyQualifiedName: a.FullyQualifiedName || "", AccountType: a.AccountType || "", Active: a.Active !== false })) };
+      await s.setJSON(QBO_ACCOUNTS, c);
+    }
+    return autoAccounts(settings, c.accounts);
+  } catch (e) { return settings; }
+}
 
 /* The three periods Danielle posted from Craig's 6 November workbook are
    recorded as posted, once, so the app never posts them a second time. */
@@ -154,7 +174,7 @@ export default async (req) => {
       const url = new URL(req.url);
       const action = url.searchParams.get("action") || "report";
       const settings = await readSettings(s);
-      if (action === "settings") return json({ settings });
+      if (action === "settings") return json({ settings: await withAutoAccounts(s, settings) });
       if (action === "lists") return json(await lists());
       if (action === "report") {
         const period = periodFor(url.searchParams.get("start"), settings);
@@ -162,7 +182,7 @@ export default async (req) => {
         const periods = await catchUp(s, settings);
         const posted = await s.get(POSTED(period.start), { type: "json" });
         const t = await readTokens().catch(() => null);
-        return json({ report, posted: posted || null, periods, quickbooks: !!(t && t.refresh_token), settings, readAt: new Date().toISOString() });
+        return json({ report, posted: posted || null, periods, quickbooks: !!(t && t.refresh_token), settings: await withAutoAccounts(s, settings), readAt: new Date().toISOString() });
       }
       return json({ error: "Unknown action." }, 400);
     }
@@ -182,7 +202,7 @@ export default async (req) => {
       /* Worked out again here from JobTread, never trusted from the page. */
       const period = periodFor(body.start, settings);
       const report = buildReport(await readEntries(s, period), settings, period);
-      const j = buildJournal(report, body.costs || {}, settings);
+      const j = buildJournal(report, body.costs || {}, await withAutoAccounts(s, settings));
       const posted = await s.get(POSTED(period.start), { type: "json" });
       if (!body.post) return json({ journal: j, posted: posted || null });
       if (posted) return json({ error: "already_posted", message: `This pay period was already posted to QuickBooks by ${posted.by} (journal entry ${posted.docNumber}). Delete it in QuickBooks first, then press Clear the posted record.`, posted }, 409);

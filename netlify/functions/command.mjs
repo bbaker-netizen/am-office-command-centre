@@ -21,7 +21,7 @@ import { accountGate, sees, canEdit, logAccount } from "./_accounts.mjs";
 import { CUSTOMER_FIELDS, fieldIds } from "./_jtfields.mjs";
 import { qboGet, query as qboQuery } from "./_qbo.mjs";
 import { KEY as BANK_KEY, cleanActual, readBankAccounts, lastEntryDate, pickCash, addActual, clearActual } from "./_bank.mjs";
-import { readAging, readBalanceSheet, readProfitAndLoss, readPayableDetail, readVendorSpend } from "./_qboreports.mjs";
+import { readAging, readBalanceSheet, readProfitAndLoss, readPayableDetail, readVendorSpend, readReceivableDetail, indexReport } from "./_qboreports.mjs";
 import { buildFeed, deriveShop, localDay } from "./_derive.mjs";
 import { pickTask, readInBatches } from "./_crew.mjs";
 import { CLAIM_TASK, CLAIM_TASK_RE, claimsFromTasks, membershipFor, decide, cleanClaimBody, claimText, releaseText } from "./_claims.mjs";
@@ -52,7 +52,8 @@ const ACCESS = {
   encircle: u => sees(u, "office", "field"),
   closeout: u => sees(u, "office", "field"),
   claims: u => sees(u, "office", "field"),
-  jobcost: u => sees(u, "office", "field", "money")
+  jobcost: u => sees(u, "office", "field", "money"),
+  books: u => sees(u, "money")
 };
 const TTL = { claims: 45000, jobs: 120000, money: 300000, inventory: 60000, items: 60000, buying: 300000, people: 3600000, billing: 1800000, field: 300000 };
 
@@ -205,6 +206,34 @@ async function readBankStatus(today) {
     } catch (e) { return { accounts, lastEntry: null, problem: "Could not read when the bank was last brought up to date: " + e.message.slice(0, 120) }; }
     return { accounts, lastEntry };
   } catch (e) { return { accounts: [], lastEntry: null, problem: e.message.slice(0, 160) }; }
+}
+
+/* ------------------------------------------------- the books, line by line
+   (2026-12-21) Intuit's own Claude connector does not work for Canadian
+   companies, so Claude reads A&M's QuickBooks through the command centre's
+   connector instead, with the app's own Intuit link. Money access only.
+   view=invoices  every unpaid invoice (customer, number, due date, open amount)
+   view=bills     every unpaid bill (supplier, number, due date, open amount)
+   view=pl        profit and loss for start..end (default fiscal year to date),
+                  with each account line. Read only; cached five minutes. */
+const isDay = d => /^\d{4}-\d{2}-\d{2}$/.test(String(d || "")) && !isNaN(Date.parse(d));
+async function readBooks(s, view, q, fresh) {
+  const { start: fy, today } = fyStart();
+  const start = isDay(q.start) ? q.start : fy, end = isDay(q.end) ? q.end : today;
+  if (!["invoices", "bills", "pl"].includes(view)) { const e = new Error("Use view=invoices, bills or pl."); e.status = 400; throw e; }
+  const key = "cc-cache-books-" + view + (view === "pl" ? "-" + start + "-" + end : "");
+  const hit = await s.get(key, { type: "json" });
+  if (hit && Date.now() - hit.at < 300000 && !(fresh && Date.now() - hit.at > 20000)) return { ...hit.data, storedAt: hit.at };
+  let data;
+  if (view === "invoices") data = { asOf: today, invoices: readReceivableDetail(await qboGet("reports/AgedReceivableDetail", { report_date: today })) };
+  else if (view === "bills") data = { asOf: today, bills: readPayableDetail(await qboGet("reports/AgedPayableDetail", { report_date: today })) };
+  else {
+    const rep = await qboGet("reports/ProfitAndLoss", { start_date: start, end_date: end, accounting_method: "Accrual" });
+    data = { start, end, summary: readProfitAndLoss(rep), lines: indexReport(rep).labels };
+  }
+  const at = Date.now();
+  try { await s.setJSON(key, { at, data }); } catch (e) {}
+  return { ...data, storedAt: at };
 }
 
 /* The cash figure the page leads with, worked out on every read (Craig's typed
@@ -684,6 +713,10 @@ export default async (req) => {
     if (part === "jobcost") {
       try { return json(await readJobCost(s, url.searchParams.get("job"))); }
       catch (e) { return json({ error: "jobcost", message: e.message }, e.status || 500); }
+    }
+    if (part === "books") {
+      try { return json(await readBooks(s, url.searchParams.get("view"), { start: url.searchParams.get("start"), end: url.searchParams.get("end") }, fresh)); }
+      catch (e) { if (e.status === 400) return json({ error: "books", message: e.message }, 400); throw e; }
     }
     if (part === "buying") return json(await cached(s, "buying", () => readBuying(s), fresh));
     if (part === "people") return json(await cached(s, "people", () => readPeople(s), fresh));
