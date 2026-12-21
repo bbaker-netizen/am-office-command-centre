@@ -171,6 +171,133 @@ export function queueOf(doc, today) {
     .sort((a, b) => (b.vip - a.vip) || String(b.at || "").localeCompare(String(a.at || "")));
 }
 
+/* ------------------------------------------------------- Gmail decides
+   (2026-12-21) Craig: "my midday list keeps showing emails I already handled
+   in Gmail, and they don't clear unless I click Resolved on each one."
+   Gmail is where the email is really dealt with, so it decides. An email
+   that needs the person clears from My day, with the reason shown, once in
+   Gmail they have:
+   - replied in the conversation, or forwarded it (both are sent mail),
+   - archived it (the conversation is no longer in the inbox),
+   - deleted it, or
+   - put one of their own Done labels on it (Done, Handled, Dealt with).
+   Reading it, starring it or leaving it in the inbox does not clear it.
+   A line the person brings back with Undo is left alone from then on. */
+
+/* What to look at in Gmail: every open email line on the list, and every
+   email in the queue that has no line, once each. */
+export function gmailToCheck(doc) {
+  const out = [], seen = new Set();
+  const tri = (doc.triage && doc.triage.items) || [];
+  for (const it of doc.items || []) {
+    if (it.done || !it.mailId || seen.has(it.mailId)) continue;
+    const m = tri.find(x => x.id === it.mailId) || {};
+    if (it.keep || m.keep) { seen.add(it.mailId); continue; }
+    seen.add(it.mailId);
+    out.push({ mailId: it.mailId, thread: it.mailThread || m.threadId || it.mailId, inbox: it.inbox || m.inbox || "" });
+  }
+  for (const m of tri) {
+    if (m.bucket !== "needs_you" || m.handled || m.keep || seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push({ mailId: m.id, thread: m.threadId || m.id, inbox: m.inbox || "" });
+  }
+  return out.filter(x => x.inbox);
+}
+/* The reason an email no longer needs the person, from the conversation as
+   Gmail has it now, or "" when it still does. `mine` is the person's own
+   addresses; `doneLabels` the ids of their Done labels. */
+export function gmailVerdict(thread, mailId, { mine = [], doneLabels = [] } = {}) {
+  if (!thread || thread.gone) return "Deleted in Gmail";
+  const msgs = thread.messages || [];
+  if (!msgs.length) return "Deleted in Gmail";
+  const me = new Set(mine.map(x => String(x).toLowerCase()));
+  const from = m => { const h = ((m.payload && m.payload.headers) || []).find(x => x.name.toLowerCase() === "from"); const v = h ? h.value : ""; const a = String(v).match(/<([^>]+)>/); return (a ? a[1] : v).trim().toLowerCase(); };
+  const labels = m => m.labelIds || [];
+  const i = msgs.findIndex(m => m.id === mailId);
+  const later = i < 0 ? [] : msgs.slice(i + 1);
+  if (later.some(m => labels(m).includes("SENT") || me.has(from(m)))) return "You replied in Gmail";
+  const live = msgs.filter(m => !labels(m).includes("TRASH"));
+  if (!live.length || (i >= 0 && labels(msgs[i]).includes("TRASH") && !live.some(m => labels(m).includes("INBOX")))) return "Deleted in Gmail";
+  const done = new Set(doneLabels);
+  if (done.size && msgs.some(m => labels(m).some(l => done.has(l)))) return "Marked Done in Gmail";
+  if (!live.some(m => labels(m).includes("INBOX"))) return "Archived in Gmail";
+  return "";
+}
+/* Clear what Gmail says is dealt with. `verdicts` is { mailId: reason }.
+   Returns the lines cleared. */
+export function applyGmail(doc, verdicts, nowIso) {
+  const cleared = [];
+  for (const [mailId, why] of Object.entries(verdicts || {})) {
+    if (!why) continue;
+    const m = ((doc.triage && doc.triage.items) || []).find(x => x.id === mailId);
+    if (m && !m.handled && !m.keep) { m.handled = nowIso; m.handledWhy = why; m.cleared = "gmail"; }
+    for (const it of doc.items || []) {
+      if (it.done || it.keep || it.mailId !== mailId) continue;
+      it.done = true; it.doneAt = nowIso; it.doneWhy = why; it.cleared = "gmail";
+      cleared.push(it.text);
+    }
+    if (m && !cleared.length && m.cleared === "gmail" && m.handled === nowIso) cleared.push((m.who || m.address || "Email") + ": " + (m.subject || ""));
+  }
+  return cleared;
+}
+/* What needs the person in Gmail right now, one per conversation, and a
+   link that opens exactly those emails in Gmail, in the right inbox
+   (Amir, 2026-12-21: a count he can click through to Gmail, not a list). */
+const cleanMsgId = id => String(id || "").trim().replace(/^<|>$/g, "");
+export function gmailOpen(doc, today) {
+  const tri = (doc.triage && doc.triage.items) || [];
+  const byThread = new Map();
+  const add = (m, inbox, thread) => {
+    if (!m || !inbox) return;
+    const k = inbox + "|" + (thread || m.id);
+    if (!byThread.has(k)) byThread.set(k, { inbox, thread: thread || m.id, messageId: cleanMsgId(m.messageId), at: m.at || "" });
+  };
+  for (const m of queueOf(doc, today)) add(m, m.inbox, m.threadId);
+  for (const it of doc.items || []) {
+    if (it.done || !it.mailId || (it.snooze && it.snooze > today)) continue;
+    add(tri.find(x => x.id === it.mailId) || { id: it.mailId }, it.inbox, it.mailThread);
+  }
+  const all = [...byThread.values()];
+  const inboxes = [...new Set(all.map(x => x.inbox))];
+  const links = inboxes.map(inbox => {
+    const list = all.filter(x => x.inbox === inbox);
+    const ids = list.map(x => x.messageId).filter(Boolean).slice(0, 30);
+    const base = "https://mail.google.com/mail/?authuser=" + encodeURIComponent(inbox);
+    const url = ids.length ? base + "#search/" + encodeURIComponent(ids.length === 1 ? "rfc822msgid:" + ids[0] : "{" + ids.map(i => "rfc822msgid:" + i).join(" ") + "}") : base + "#inbox";
+    return { inbox, count: list.length, url, partial: list.length > ids.length };
+  });
+  return { count: all.length, links };
+}
+
+/* ------------------------------------------------------- safer drafts
+   (2026-12-21) Amir found drafts with wrong facts and the wrong signature.
+   A draft may only use what is written in the conversation. Any amount, job
+   number or long number in it that the conversation does not contain is put
+   in a [check: ...] bracket, so the draft cannot be sent until the person
+   has looked at it (Approve and send refuses a draft with a bracket left).
+   Claude's own sign-off is taken off and the person's real Gmail signature
+   goes on instead. */
+const factKey = t => String(t || "").toLowerCase().replace(/[,\s$\-]/g, "").replace(/\.0+$/, "");
+export function flagNewFacts(body, source) {
+  const src = factKey(source);
+  return String(body || "").replace(/(\[[^\]\n]*\])|(\$\s?\d[\d,]*(?:\.\d{1,2})?|\b\d{2}-\d{3,6}\b|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b\d{4,}\b)/g,
+    (all, bracket, tok) => bracket ? bracket : (src.includes(factKey(tok)) ? tok : "[check: " + tok + "]"));
+}
+export function finishDraft(body, { source = "", names = [], signature = "" } = {}) {
+  const lines = String(body || "").replace(/\r\n/g, "\n").trim().split("\n");
+  const plain = t => String(t || "").toLowerCase().replace(/[^a-z& ]/g, "").replace(/\s+/g, " ").trim();
+  const nm = names.map(plain).filter(Boolean);
+  for (let k = 0; k < 6 && lines.length > 1; k++) {
+    const l = lines[lines.length - 1], p = plain(l);
+    const isSig = !l.trim() || nm.includes(p) || nm.some(n => p === "- " + n || p === n.split(" ")[0]) || /a&m abatement/i.test(l) || /^[\d\s().+-]{7,}$/.test(l.trim()) || /^\S+@\S+$/.test(l.trim());
+    if (!isSig) break;
+    lines.pop();
+  }
+  const text = flagNewFacts(lines.join("\n").trim(), source);
+  /* "Thanks," sits right above the signature; anything else gets a blank line. */
+  return text + (signature ? (/,\s*$/.test(text) ? "\n" : "\n\n") + String(signature).trim() : "");
+}
+
 /* Ticking the line marks the email dealt with, and the other way round. */
 export function mailDone(doc, mailId, nowIso) {
   const m = ((doc.triage && doc.triage.items) || []).find(x => x.id === mailId);
@@ -202,12 +329,14 @@ export function rank(items, today) {
 }
 
 /* A check-in: what is done today, what is left, hours left, and what rolls. */
-export function buildCheckin(doc, slot, now = new Date()) {
+export function buildCheckin(doc, slot, now = new Date(), { mailAsCount = false } = {}) {
   const L = localNow(now), today = L.date;
   /* Things logged since the last check-in join the list now. */
   const released = [];
   for (const it of doc.items || []) if (it.held && !it.done) { it.held = false; released.push(it.text); }
-  const open = rank(doc.items, today);
+  /* Someone who keeps their email in Gmail (emails as a count) gets the
+     count, not each email again in the check-in (2026-12-21). */
+  const open = rank(doc.items, today).filter(it => !(mailAsCount && it.source === "email"));
   const doneToday = (doc.items || []).filter(it => it.done && String(it.doneAt || "").slice(0, 10) === today);
   const c = { slot, at: now.toISOString(), date: today, time: L.time, hoursLeft: hoursLeft(L.time), done: doneToday.map(x => x.text), left: open.map(x => ({ id: x.id, text: x.text, kind: x.kind, due: x.due })), added: released };
   if (slot === "morning") c.top = open.slice(0, 7).map(x => x.text);

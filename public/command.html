@@ -449,6 +449,8 @@ main.enter .verdict.stop{animation:am-up .38s cubic-bezier(.2,.8,.2,1) both,am-p
 .md-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:0 0 20px}
 .md-stat{display:block;text-align:left;font:inherit;color:inherit;background:var(--panel);border:1px solid var(--rule);border-radius:12px;padding:14px 16px;box-shadow:var(--shadow)}
 button.md-stat{cursor:pointer}button.md-stat:hover{border-color:var(--cyan)}
+a.md-stat{cursor:pointer;text-decoration:none}a.md-stat:hover{border-color:var(--cyan)}
+.md-viewbar{text-align:center;margin:18px 0 4px}
 .md-stat b{display:block;font-size:28px;font-weight:800;letter-spacing:-.02em;line-height:1.1;font-variant-numeric:tabular-nums}
 .md-stat span{display:block;font-size:13px;color:var(--ink-3);margin-top:3px}
 .md-stat.stop b{color:var(--stop)}.md-stat.good b{color:var(--clear)}
@@ -2424,8 +2426,9 @@ function asQueue(){
   if(d.triage && d.triage.hidden) return "";
   if(!(d.inboxes || []).length) return "";
   let h = '<div class="card o-queue" data-nofold data-tour="as-queue"><h2>Needs you' + (q.length ? ' <span class="md-count stop">' + q.length + '</span>' : '') + '</h2>';
-  if(!q.length) return h + '<div class="md-empty"><b>Nothing is waiting on you.</b>When an email needs your answer it shows here with a reply drafted.</div></div>';
-  h += '<p class="lede">Only what you have to act on. Read the draft, then approve it, hand it on, or say it is not yours. Nothing is sent until you press Approve and send.</p><ul class="asq-list">';
+  const toCount = '<p class="sub"><button type="button" class="linkish" data-as-mailview="count">Show emails as a count that opens Gmail instead</button></p>';
+  if(!q.length) return h + '<div class="md-empty"><b>Nothing is waiting on you.</b>When an email needs your answer it shows here.</div>' + toCount + '</div>';
+  h += '<p class="lede">Only what you have to act on. Answered, archived or deleted in Gmail, it leaves this list by itself. Nothing is sent until you press Approve and send.</p>' + toCount + '<ul class="asq-list">';
   const staff = d.staff || [];
   h += q.map(x => {
     const dr = x.draft && x.draft.draftId && !x.draft.sent ? x.draft : null, id = E(x.id);
@@ -2449,6 +2452,25 @@ function asQueue(){
     return b + '</li>';
   }).join("");
   return h + '</ul></div>';
+}
+/* Emails as a count (2026-12-21). Amir asked for a number he can click
+   through to Gmail instead of the full list; Craig asked that emails he
+   handled in Gmail stop showing here. Gmail decides: answer, forward,
+   archive or delete an email there, or label it Done, and it clears from
+   My day by itself. The button opens exactly the emails that need you, in
+   the right inbox. */
+function asMailCount(){
+  const d = AS.data, g = d.gmail || { count:0, links:[] };
+  if(g.hidden || (d.triage && d.triage.hidden)) return "";
+  let h = '<div class="card o-mail" data-nofold data-tour="as-mail"><h2>Emails that need you' + (g.count ? ' <span class="md-count stop">' + g.count + '</span>' : '') + '</h2>';
+  if(!(d.inboxes || []).length) return h + '<p class="lede">Connect your work inbox once. Every half hour your assistant picks out the emails that need you and counts them here. One press opens them in Gmail.</p>' +
+    (AS.inbox && AS.inbox.ready === false ? '<div class="state wait">Google sign-in is not set up in Netlify yet.</div>' : '<button class="btn" data-as-connect>Connect my inbox</button>') + '</div>';
+  if(!g.count) h += '<div class="md-empty"><b>Nothing in Gmail is waiting on you.</b>New email that needs you is counted here within half an hour.</div>';
+  else h += '<div class="row-btns">' + (g.links || []).map(l => '<a class="btn" href="' + E(l.url) + '" target="_blank" rel="noopener">Open ' + (l.count === 1 ? "it" : "the " + l.count) + ' in Gmail' + ((g.links || []).length > 1 ? ' (' + E(l.inbox) + ')' : '') + '</a>').join("") + '</div>' +
+    ((g.links || []).some(l => l.partial) ? '<p class="sub">Gmail opens the newest 30. The rest show once those are dealt with.</p>' : '');
+  h += '<p class="sub">Dealt with it in Gmail? It clears here by itself: reply, forward, archive or delete it, or give it a Done label.' + '</p>' + (g.checkedAt ? '<p class="sub">Last looked in Gmail: ' + E(whenSeen(g.checkedAt)) + '</p>' : '') +
+    '<div class="row-btns"><button type="button" class="btn ghost sm" data-as-gmailcheck' + (AS.busy ? ' disabled' : '') + '>' + (AS.busy ? 'Checking…' : 'Check Gmail now') + '</button><button type="button" class="linkish" data-as-mailview="list">Show them as a list here instead</button></div>';
+  return h + '</div>';
 }
 /* Today's meetings, and invites still waiting for an answer. Each title opens
    the event in Google Calendar, and a Meet link shows when there is one. */
@@ -2703,8 +2725,9 @@ VIEWS.brief = {
   alerts(){ const d = AS.data; if(!d) return []; const a = [];
     const over = (d.open || []).filter(x => x.due && x.due < iso(today()));
     if(over.length) a.push({ lvl:"caution", text: plural(over.length, "thing on your list is", "things on your list are") + " past due.", meta: over.slice(0, 3).map(x => x.text).join("; ") });
-    const needs = d.queue ? d.queue.length : (d.triage && d.triage.items ? d.triage.items.filter(x => x.bucket === "needs_you").length : 0);
-    if(needs) a.push({ lvl:"info", text: plural(needs, "email needs", "emails need") + " you.", meta:"Under Needs you, with a reply drafted." });
+    const countMode = d.settings && d.settings.mailView === "count";
+    const needs = countMode ? ((d.gmail && d.gmail.count) || 0) : d.queue ? d.queue.length : (d.triage && d.triage.items ? d.triage.items.filter(x => x.bucket === "needs_you").length : 0);
+    if(needs) a.push({ lvl:"info", text: plural(needs, "email needs", "emails need") + " you.", meta: countMode ? "Open them in Gmail from My day." : "Under Needs you, with a reply drafted." });
     return a; },
   render(){
     const first = S.meName || "", hr = new Date().getHours();
@@ -2715,9 +2738,15 @@ VIEWS.brief = {
       '<button class="btn ghost" data-walk="myday">' + ico("tour") + 'Walk me through it</button></div></div>';
     if(AS.err) return '<div class="md">' + top("Your day could not be read just now.") + failBox(AS.err, "My day") + '</div>';
     if(!AS.data){ if(!AS.loading) asLoad(); return '<div class="md">' + top("Getting your day ready…") + wait("your day") + '</div>'; }
-    const d = AS.data, c = (d.checkins || [])[0], open = d.open || [];
+    const d = AS.data, c = (d.checkins || [])[0];
+    /* Emails as a count (2026-12-21): email lines stay off the hit list, the
+       count above stands for them and opens them in Gmail. The short version
+       of My day keeps emails, money, the list, jobs to bill and meetings. */
+    const countMode = d.settings.mailView === "count", simple = d.settings.view === "simple";
+    const open = (d.open || []).filter(x => !(countMode && x.source === "email"));
     const over = open.filter(x => x.due && x.due < iso(today())).length;
-    const needs = d.queue ? d.queue.length : (d.triage && d.triage.items ? d.triage.items.filter(x => x.bucket === "needs_you").length : 0);
+    const g = d.gmail || { count:0, links:[] };
+    const needs = countMode ? g.count : d.queue ? d.queue.length : (d.triage && d.triage.items ? d.triage.items.filter(x => x.bucket === "needs_you").length : 0);
     const calls = (d.chases || []).filter(x => x.step === "call").length;
     const exec = d.role === "exec", cf = S.cf;
     const said = [open.length ? plural(open.length, "thing") + " on your list" + (over ? ", " + over + " past due" : "") + "." : "Your list is clear.",
@@ -2727,7 +2756,9 @@ VIEWS.brief = {
     const stats = [
       '<div class="md-stat"><b>' + open.length + '</b><span>On your list</span></div>',
       '<div class="md-stat' + (over ? " stop" : " good") + '"><b>' + over + '</b><span>Past due</span></div>',
-      d.triage && !d.triage.hidden && (d.inboxes || []).length ? '<div class="md-stat' + (needs ? " stop" : "") + '"><b>' + needs + '</b><span>' + (needs === 1 ? "Email needs you" : "Emails need you") + '</span></div>' : '',
+      d.triage && !d.triage.hidden && (d.inboxes || []).length ? (countMode && needs && (g.links || []).length === 1
+        ? '<a class="md-stat stop" href="' + E(g.links[0].url) + '" target="_blank" rel="noopener" title="Open them in Gmail"><b>' + needs + '</b><span>' + (needs === 1 ? "Email needs you" : "Emails need you") + ' · open in Gmail</span></a>'
+        : '<div class="md-stat' + (needs ? " stop" : "") + '"><b>' + needs + '</b><span>' + (needs === 1 ? "Email needs you" : "Emails need you") + '</span></div>') : '',
       exec && CFG.qb && cf ? '<button type="button" class="md-stat' + (cf.roomNow !== null && cf.roomNow < cf.floor ? " stop" : "") + '" data-go="cashflow"><b>' + M(cf.roomNow) + '</b><span>Room on the line</span></button>' : '',
       exec && CFG.qb && cf ? '<button type="button" class="md-stat md-wide' + (cf.weeks[0].close < 0 ? " stop" : "") + '" data-go="cashflow"><b>' + M(cf.weeks[0].close) + '</b><span>End of this week</span></button>' : ''
     ].filter(Boolean);
@@ -2737,20 +2768,20 @@ VIEWS.brief = {
       '<form data-as-say onsubmit="return false"><input id="asText" placeholder="' + (window.innerWidth < 620 ? "Type here, or tap the mic" : "Put this on my list… or: I just paid Aces") + '" autocomplete="off" aria-label="Tell your assistant"><button type="submit" class="btn">Add</button></form>' +
       '<div class="asmore"><button type="button" class="linkish" data-as-log>Log a walk-in or call</button><label class="linkish">Photo of a paper list<input type="file" accept="image/*" capture="environment" data-as-photo hidden></label></div>' +
       (AS.msg ? '<p class="md-status" role="status">' + E(AS.msg) + '</p>' : '') + (d.claude ? '' : '<p class="sub" style="grid-column:1/-1">Claude is not set up, so sayings are read simply and photos cannot be read.</p>') + '</div>';
-    main += asQueue();
-    if(c) main += '<div class="card md-checkin o-check" data-nofold><h2>' + E({ morning:"This morning's check-in", noon:"Noon check-in", end:"End of day check-in" }[c.slot] || "Check-in") + '<span class="when">' + E(showWhen(c.at)) + '</span></h2>' + mdCheckinText(c.text) + '</div>';
-    main += '<div class="card o-list" data-nofold data-tour="as-list"><h2>Your hit list' + (open.length ? ' <span class="md-count">' + open.length + '</span>' : '') + '</h2><p class="lede">Most pressing first. Tick it when it is done. If it is a payment, the cash flow updates too.</p>' +
+    main += countMode ? asMailCount() : asQueue();
+    if(c && !simple) main += '<div class="card md-checkin o-check" data-nofold><h2>' + E({ morning:"This morning's check-in", noon:"Noon check-in", end:"End of day check-in" }[c.slot] || "Check-in") + '<span class="when">' + E(showWhen(c.at)) + '</span></h2>' + mdCheckinText(c.text) + '</div>';
+    main += '<div class="card o-list" data-nofold data-tour="as-list"><h2>Your hit list' + (open.length ? ' <span class="md-count">' + open.length + '</span>' : '') + '</h2><p class="lede">Most pressing first. Tick it when it is done. If it is a payment, the cash flow updates too.' + (countMode ? ' Emails are counted above and open in Gmail.' : '') + '</p>' +
       (open.length ? '<ol class="aslist">' + open.map(asItem).join("") + '</ol>' : '<div class="md-empty"><b>Nothing on your list.</b>Say or type something above, and it lands here.</div>') +
       ((d.held || []).length ? '<div class="md-held"><b>Logged today, joins at the next check-in:</b> ' + d.held.map(x => E(x.text)).join("; ") + '</div>' : '') +
       ((d.doneToday || []).length ? '<details style="margin-top:10px"><summary class="sm">Done today (' + d.doneToday.length + ')</summary><ul class="plain">' + d.doneToday.map(x => '<li>' + E(x.text) + (x.doneWhy ? ' <span class="sm">' + E(x.doneWhy) + '</span>' : '') + ' <button class="linkish" data-as-untick="' + E(x.id) + '">Undo</button></li>').join("") + '</ul></details>' : '') +
       '<div class="md-bar" data-tour="as-checkins"><span>Check in now:</span><button class="md-pill" data-as-checkin="morning">Morning</button><button class="md-pill" data-as-checkin="noon">Noon</button><button class="md-pill" data-as-checkin="end">End of day</button>' +
       (d.settings.emailsCompanyOff ? '<span class="muted small">Check-in emails are turned off for everyone. Check-ins stay here on My day.</span>' :
       '<label><input type="checkbox" data-as-emailme' + (d.settings.emailCheckins === false ? "" : " checked") + '> Email me each check-in</label>') +
-      '<label><input type="checkbox" data-as-autodrafts' + (d.settings.autoDrafts === false ? "" : " checked") + '> Save reply drafts in my Gmail</label></div></div>';
+      '<label><input type="checkbox" data-as-autodrafts' + (d.settings.autoDrafts === false ? "" : " checked") + '> Save reply drafts in my Gmail</label>' +
+      '<label><input type="checkbox" data-as-mailcount' + (countMode ? " checked" : "") + '> Show emails as a count that opens Gmail</label></div></div>';
     /* An estimator's (and sales') bids, leads and quotes come straight after the hit list. */
     if(d.role === "estimator" || d.role === "sales" || d.role === "ops") main += asEstimator();
-    main += mdNotes();
-    main += asInbox();
+    if(!simple){ main += mdNotes(); main += asInbox(); }
     let side = "";
     if(exec){
       side += asCalendar();
@@ -2763,10 +2794,13 @@ VIEWS.brief = {
       if(d.role === "estimator" || d.role === "sales" || d.role === "site" || d.role === "dispatch" || d.role === "safety") side += asSiteVisits();
       if(d.role === "accounting" && CFG.qb) side += asMoney();
       if(d.role === "project") main += asProject(ME.name);
-      main += asPages(d.roleInfo);
+      if(!simple) main += asPages(d.roleInfo);
     }
     main += asChases();
     h += '<div class="md-cols' + (side ? "" : " one") + '"><div class="md-main">' + main + '</div>' + (side ? '<div class="md-side">' + side + '</div>' : '') + '</div>';
+    h += '<p class="md-viewbar sub">' + (simple
+      ? 'This is the short version of My day. <button type="button" class="linkish" data-as-view="full">Show everything</button> (check-ins, sticky notes, the whole inbox sort).'
+      : '<button type="button" class="linkish" data-as-view="simple">Show the short version of My day</button>') + '</p>';
     return h + '</div>';
   }
 };
@@ -3193,7 +3227,17 @@ document.addEventListener("submit", ev => { if(!ev.target.matches || !ev.target.
 document.addEventListener("change", ev => { const t = ev.target;
   if(t.matches && t.matches("[data-as-photo]")) { asPhoto(t.files && t.files[0]); t.value = ""; }
   if(t.matches && t.matches("[data-as-emailme]")) asDo({ action:"settings", emailCheckins: t.checked }, t.checked ? "Check-ins will be emailed to you." : "Check-ins stay in the app only.");
-  if(t.matches && t.matches("[data-as-autodrafts]")) asDo({ action:"settings", autoDrafts: t.checked }, t.checked ? "Reply drafts will be saved in your Gmail." : "No more reply drafts in your Gmail. The sort and your list carry on.");
+  if(t.matches && t.matches("[data-as-autodrafts]")) asDo({ action:"settings", autoDrafts: t.checked }, t.checked ? "Reply drafts will be saved in your Gmail. Check each one: anything the email did not say is left in [brackets] for you." : "No more reply drafts in your Gmail. The sort and your list carry on.");
+  if(t.matches && t.matches("[data-as-mailcount]")) asDo({ action:"settings", mailView: t.checked ? "count" : "list" }, t.checked ? "Emails now show as a count that opens Gmail." : "Emails now show as a list here, with Needs you.");
+});
+/* Emails as a count or a list, the short or the full My day, and Check Gmail now (2026-12-21). */
+document.addEventListener("click", ev => {
+  const t = ev.target.closest && ev.target.closest("[data-as-mailview],[data-as-view],[data-as-gmailcheck]"); if(!t) return;
+  if(VIEW_AS){ toast("View as is look only."); return; }
+  const D = t.dataset;
+  if(D.asMailview) return asDo({ action:"settings", mailView: D.asMailview }, D.asMailview === "count" ? "Emails now show as a count that opens Gmail." : "Emails now show as a list here, with Needs you.");
+  if(D.asView) return asDo({ action:"settings", view: D.asView }, D.asView === "simple" ? "This is the short version of My day." : "Everything is showing on My day.");
+  if(D.asGmailcheck !== undefined) return asDo({ action:"gmailCheck" }, r => r.cleared && r.cleared.length ? plural(r.cleared.length, "email was", "emails were") + " dealt with in Gmail and cleared." : "Checked Gmail. Nothing new to clear.");
 });
 document.addEventListener("click", ev => {
   const p = ev.target.closest && ev.target.closest("[data-ac-pmlive]"); if(!p) return;
@@ -4898,7 +4942,7 @@ function pyWorkbook(){
   const bs = pyBuckets(r), num2 = v => Math.round((Number(v) || 0) * 100) / 100;
   const paid = (d.periods || []).find(x => x.start === p.start);
   const head = "Pay period " + p.start + " to " + p.end + (paid ? ", paid " + paid.paid : "");
-  const je = [["Adjusting journal entry, hourly crew net pay to cost of sales"], ["Moves hourly crew net pay out of wages and into labour cost of sales, by service line and city."], ["Journal date", p.end], ["Memo", "Reclass hourly net pay, " + p.start + " to " + p.end], ["Source", "Net pay from pay stubs, hours from JobTread"], [],
+  const je = [["Adjusting journal entry, hourly crew net pay to cost of sales"], ["Moves hourly crew net pay out of wages and into labour cost of sales, by service line and city."], ["Journal date", (j && j.payDate) || p.end], ["Memo", "Reclass hourly net pay, " + p.start + " to " + p.end], ["Source", "Net pay from pay stubs, hours from JobTread"], [],
     ["Account", "Bucket", "Debit", "Credit", "Line description"]];
   if(j && j.lines && j.lines.length){
     j.lines.forEach(l => je.push([l.accountName || "", l.bucket, l.posting === "Debit" ? num2(l.amount) : null, l.posting === "Credit" ? num2(l.amount) : null, l.posting === "Debit" ? "Net labour, " + l.bucket + ", " + p.start + " to " + p.end : "Net labour moved to cost of sales"]));
@@ -5123,7 +5167,7 @@ VIEWS.payroll = {
     h += '<div class="card wide" data-tour="py-summary" style="margin-top:16px"><h2>Hours by employee and bucket</h2><p class="lede">Regular plus overtime hours. This is the report Danielle asked for. Download it for her with the buttons above.</p>' + tbl(headRow, rows, "No A&M employee hours in JobTread for this period yet.", 60) + '</div>';
 
     /* the journal entry */
-    h += '<div class="card wide" data-py-form data-tour="py-journal" style="margin-top:16px"><h2>Journal entry</h2><p class="lede">Type each person\'s payroll cost from the QuickBooks pay run. The app splits it by share of pay, with overtime hours counted at ' + E(r.otMultiplier) + ' times, and moves the cost of sales part out of payroll expense. A journal entry is a manual adjustment in the books. Nothing reaches QuickBooks until you press Post. Costs typed here are not saved.</p>';
+    h += '<div class="card wide" data-py-form data-tour="py-journal" style="margin-top:16px"><h2>Journal entry</h2><p class="lede">Type each hourly person\'s net pay from the pay stubs. Anyone left blank stays in 67000. The app splits it by share of pay, with overtime hours counted at ' + E(r.otMultiplier) + ' times, and moves the cost of sales part out of payroll expense. A journal entry is a manual adjustment in the books. Nothing reaches QuickBooks until you press Post. Costs typed here are not saved.</p>';
     h += '<div class="scroll"><table><thead><tr><th>Employee</th><th class="r">Pay hours</th><th class="r">Payroll cost</th></tr></thead><tbody>' +
       r.employees.map(e => '<tr><td>' + E(e.name) + '</td><td class="r num">' + H2(e.payHours) + '</td><td class="r"><input type="number" step="0.01" min="0" inputmode="decimal" style="width:130px;font:inherit;padding:6px 8px;border:1px solid var(--rule);border-radius:3px;text-align:right" data-py-cost="' + E(e.name) + '" value="' + E(PY.costs[e.name] === undefined ? "" : PY.costs[e.name]) + '"></td></tr>').join("") +
       '</tbody></table></div>';
@@ -5136,9 +5180,12 @@ VIEWS.payroll = {
     if(PY.journal){
       const j = PY.journal;
       if(j.errors.length) h += '<div class="state wait" style="margin-top:10px">' + j.errors.map(E).join("<br>") + '</div>';
+      if((j.warnings || []).length) h += '<div class="state" style="margin-top:10px">' + j.warnings.map(E).join("<br>") + '</div>';
+      if(j.postNote) h += '<div class="state wait" style="margin-top:10px">' + E(j.postNote) + '</div>';
       if(j.lines.length) h += '<div class="scroll" style="margin-top:12px"><table><thead><tr><th>Account</th><th>Class</th><th>Location</th><th class="r">Debit</th><th class="r">Credit</th></tr></thead><tbody>' +
         j.lines.map(l => '<tr><td>' + E(l.accountName || l.bucket) + '<span class="sm">' + E(l.bucket) + '</span></td><td>' + E(l.className || "") + '</td><td>' + E(l.departmentName || "") + '</td><td class="r num">' + (l.posting === "Debit" ? D2(l.amount) : "") + '</td><td class="r num">' + (l.posting === "Credit" ? D2(l.amount) : "") + '</td></tr>').join("") +
-        '</tbody></table></div><p class="sm" style="margin-top:6px">Entry ' + E(j.docNumber) + ', dated ' + E(p.end) + '. ' + D2(j.moved) + ' moves into cost of sales. Shop and office time stays in payroll expense.</p>';
+        '</tbody></table></div><p class="sm" style="margin-top:6px">Entry ' + E(j.docNumber) + ', dated ' + E(j.payDate || p.end) + ' (the pay date). ' + D2(j.moved) + ' moves into cost of sales.</p>' +
+        ((j.stays || []).length ? '<p class="sm">Stays in 67000: ' + j.stays.map(x => E(x.name) + ' ' + D2(x.amount) + ' (' + E(x.why.toLowerCase()) + ')').join("; ") + '.</p>' : '');
     }
     h += '</div>';
 
@@ -6903,7 +6950,7 @@ const CCTOUR = (function(){
         body:"This is your hit list, most pressing first. Press the tick when something is done and it drops off. If it was a payment, the cash flow updates too. Done today, at the bottom, lets you undo a tick." },
       { id:"md-checkins", clips:["md-checkins"], target:'[data-tour="as-checkins"]', at:"brief", title:"Three check-ins",
         body:"At seven, noon and five on weekdays, your assistant looks at everything again and writes you a short check-in. It shows at the top of this page, and it's emailed to you unless you untick that box. You can also ask for one now." },
-      { id:"md-inbox", clips:["md-inbox"], target:'[data-tour="as-inbox"]', at:"brief", title:"Your inbox",
+      { id:"md-inbox", clips:["md-inbox"], target:'[data-tour="as-inbox"]', at:"brief", when: () => !!document.querySelector('[data-tour="as-inbox"]'), title:"Your inbox",
         body:"Connect your own work inbox here, once, and tick the calendar box when Google asks. Your assistant reads new mail every half hour through the working day. What needs you goes to Needs you at the top, with a reply drafted. Everything else is sorted here: payments, for your information, what someone else is handling, and junk. Nobody else sees your mail." },
       { id:"md-queue", clips:["md-queue"], target:'[data-tour="as-queue"]', at:"brief", when: () => !!document.querySelector('[data-tour="as-queue"]'), title:"Needs you",
         body:"Needs you is your assistant's short list: only the emails you have to act on. Each one says what is being asked and has a reply drafted in your own words. Approve and send sends it from your own Gmail. Edit lets you change it first. Hand to passes it to someone else with a note, and puts a check on your list. Not mine takes it away, and This and others like it teaches your assistant for next time. Later brings it back tomorrow. Nothing is ever sent until you press the button." },

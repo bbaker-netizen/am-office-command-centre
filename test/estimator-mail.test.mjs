@@ -44,7 +44,8 @@ globalThis.fetch = async (url, opts = {}) => {
   }
   if (u.includes("googleapis.com/calendar")) return j({ items: [] });
   if (u.includes("gmail.googleapis.com")) {
-    if (u.includes("/threads/")) { const id = u.match(/threads\/t(m\d)/)[1]; return j({ messages: [{ id, payload: { headers: [{ name: "From", value: "Sam <sam@northwind.test>" }] } }] }); }
+    if (u.endsWith("/labels")) return j({ labels: [] });
+    if (u.includes("/threads/")) { const id = u.match(/threads\/t(m\d)/)[1]; return j({ messages: [{ id, labelIds: ["INBOX", "UNREAD"], payload: { headers: [{ name: "From", value: "Sam <sam@northwind.test>" }] } }] }); }
     if (/\/messages\?/.test(u) && u.includes("in%3Asent")) return j({ messages: [] });
     if (u.includes("/drafts")) return j({ id: "dr1", message: { id: "x", threadId: "t" } });
     if (/\/messages\?/.test(u)) return j({ messages: (mailFor[auth] || []).map(id => ({ id })) });

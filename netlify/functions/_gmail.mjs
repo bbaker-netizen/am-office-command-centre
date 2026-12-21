@@ -170,6 +170,61 @@ export function readThread(t, messageId, mine, companyDomains) {
   return { count: msgs.length, repliedAfter: later.some(isMe), othersAfter, newerFromSender: later.some(m => !isMe(m) && who(m) === (i >= 0 ? who(msgs[i]) : "")) };
 }
 
+/* ------------------------------------------------------------ Gmail decides
+   (2026-12-21) Craig and Amir work in Gmail. An email they answered,
+   archived or deleted there must leave My day by itself, without a second
+   click in the app. These read where a conversation stands in Gmail now.
+   All of it works with the read permission the inboxes already have, so
+   nobody has to connect their inbox again. */
+
+/* One conversation as Gmail has it now, with each message's labels. A
+   conversation that is gone (deleted for good) comes back as { gone: true }. */
+export async function threadNow(token, threadId) {
+  const r = await fetch(API + "/threads/" + encodeURIComponent(threadId) + "?format=metadata&metadataHeaders=From", { headers: { authorization: "Bearer " + token } });
+  if (r.status === 404) return { gone: true };
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error("Gmail said no: " + ((b.error && b.error.message) || r.status));
+  return b;
+}
+/* The person's own labels that mean "done" (Done, Handled, Dealt with). */
+export const DONE_LABEL = /^(done|handled|dealt with|complete|completed)$/i;
+export async function doneLabelIds(token) {
+  const b = await gmail(token, "/labels");
+  return (b.labels || []).filter(l => l.type !== "system" && DONE_LABEL.test(String(l.name || "").trim())).map(l => l.id);
+}
+
+/* The person's real Gmail signature, as plain text, so a draft ends the way
+   their own emails do (Amir, 2026-12-21: drafts had the wrong signature). */
+export function signatureText(html) {
+  return String(html || "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n").replace(/<\/?(p|div|tr|li|h\d)(\s[^>]*)?>/gi, "\n")
+    .replace(/<a [^>]*href="(?:mailto:|tel:)?([^"]+)"[^>]*>\s*\1\s*<\/a>/gi, "$1")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'")
+    .split("\n").map(l => l.replace(/[ \t]+/g, " ").trim()).join("\n")
+    .replace(/\n{3,}/g, "\n\n").trim().slice(0, 800);
+}
+export async function signatureOf(token, email) {
+  const b = await gmail(token, "/settings/sendAs");
+  const list = b.sendAs || [];
+  const e = String(email || "").toLowerCase();
+  const pick = list.find(x => String(x.sendAsEmail || "").toLowerCase() === e) || list.find(x => x.isDefault) || list[0];
+  return signatureText(pick && pick.signature);
+}
+
+/* The conversation so far, oldest first, as plain text, for drafting a
+   reply from what was actually said. Quoted older mail is cut off each
+   message so the same words are not read twice. */
+export async function threadText(token, threadId, { last = 5, perMessage = 1500 } = {}) {
+  const t = await gmail(token, "/threads/" + encodeURIComponent(threadId) + "?format=full");
+  const msgs = (t.messages || []).slice(-last);
+  return msgs.map(m => {
+    const body = plainText(m.payload).split(/\nOn .{10,120} wrote:|\n-{2,} ?(?:Original|Forwarded) [Mm]essage|\nFrom: .+\n(?:Sent|Date): /)[0].replace(/\s+\n/g, "\n").trim().slice(0, perMessage);
+    return "From: " + header(m, "From") + "\nDate: " + header(m, "Date") + "\n\n" + body;
+  }).join("\n\n----\n\n");
+}
+
 /* The person's own recent sent mail, so drafts sound like them. */
 export async function sentSamples(token, n = 5) {
   const list = await gmail(token, "/messages?maxResults=" + (n * 3) + "&q=" + encodeURIComponent("in:sent newer_than:45d -in:chats"));

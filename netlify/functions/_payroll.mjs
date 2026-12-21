@@ -41,7 +41,22 @@
      2026-11-06. Their hours are listed so nothing disappears silently.
    - Anyone still clocked in is left out until they clock out.
    - Overtime counts at the multiplier (1.5) when the pay is split, because
-     an overtime hour costs one and a half regular hours. */
+     an overtime hour costs one and a half regular hours.
+
+   Changed 2026-12-21, to match the run Craig still does by hand in Claude
+   for Danielle (the "Payroll hours by cost code" chat, Nov 4 to 18), after
+   he reported the command centre was not pulling the hours properly:
+   - Hours on TEST jobs (job numbers starting 99-) are left out and listed.
+     Tyler had 5 hours on TEST job 99-00009 in the period paid 18 Dec, which
+     the split counted as asbestos labour.
+   - The pay stubs decide who is on the hourly payroll. Someone with hours
+     but no net pay typed (salaried staff who clock in, like Jen) and
+     someone paid with no hours (Byron) no longer stop the journal entry:
+     their pay stays in 67000 and they are listed under "Stays in 67000".
+   - The entry is dated on the pay date (the Friday a week after the period
+     ends), not the last day of the period.
+   - Salaried staff Craig named are left out by default: Amir Faiz, Patrick
+     Brost, Edgar Brichaux, Do Hyun Kang, Dennis Vries, Brenda Williams. */
 
 export const LINE_BY_DIVISION = { "51": "Demolition", "53": "Asbestos", "54": "Lead", "55": "Mould", "56": "Sampling", "59": "Restoration" };
 /* JobTread's Job Type options (read 2026-11-15) to service lines. Mitigation
@@ -67,16 +82,28 @@ export const DEFAULTS = {
   otMultiplier: 1.5,
   tz: "America/Edmonton",
   overheadJobs: { "26-00000": "Shop (overhead)", "26-0000": "Office and admin" },
-  leaveOut: { "Ryan Mirandilla": "Salaried", "Maxim": "Subcontractor" },
+  leaveOut: { "Ryan Mirandilla": "Salaried", "Maxim": "Subcontractor", "Amir Faiz": "Salaried", "Patrick Brost": "Salaried", "Edgar Brichaux": "Salaried", "Do Hyun Kang": "Salaried", "Dennis Vries": "Salaried", "Brenda Williams": "Salaried" },
   map: {},                       /* bucket -> { accountId, accountName, classId, className, departmentId, departmentName } */
   credit: null                   /* { accountId, accountName, classId, className } the payroll expense line the entry takes the money out of */
 };
 
+/* A&M's labour accounts in QuickBooks (read 2026-11-17), one per service
+   line, no city accounts. Used to show the entry when none is chosen. */
+export const DEFAULT_ACCOUNTS = { Demolition: "51100 Demo labour", Asbestos: "53100 Asbestos labour", Lead: "54100 Lead labour", Mould: "55100 Mould labour", Sampling: "56100 Sampling labour", Restoration: "59100 Mitigation labour" };
+export const DEFAULT_CREDIT = "67000 Payroll Expenses";
+const SALARIED_2026_12_21 = { "Amir Faiz": "Salaried", "Patrick Brost": "Salaried", "Edgar Brichaux": "Salaried", "Do Hyun Kang": "Salaried", "Dennis Vries": "Salaried", "Brenda Williams": "Salaried" };
+/* TEST jobs (99-00001 and the like) are never real work. */
+export const isTestJob = number => /^99-/.test(String(number || ""));
+/* The day a period is paid: the Friday a week after it ends. */
+export const payDateOf = end => new Date(Date.parse(end + "T12:00:00Z") + 7 * DAY).toISOString().slice(0, 10);
 export function withDefaults(s) {
   const out = { ...DEFAULTS, ...(s || {}) };
   out.overheadJobs = { ...(s && s.overheadJobs ? s.overheadJobs : DEFAULTS.overheadJobs) };
   out.map = { ...(s && s.map ? s.map : {}) };
   out.leaveOut = { ...(s && s.leaveOut ? s.leaveOut : DEFAULTS.leaveOut) };
+  /* Settings saved before 21 Dec get the salaried staff added once; after
+     the next save the list is exactly what the office chose. */
+  if (s && s.leaveOut && !s.leaveOutChecked) for (const [k, v] of Object.entries(SALARIED_2026_12_21)) if (!(k in out.leaveOut)) out.leaveOut[k] = v;
   out.calgaryCrew = Array.isArray(s && s.calgaryCrew) ? s.calgaryCrew.slice() : [];
   out.crewRule = s && s.crewRule === "crew" ? "crew" : "job";
   /* Before 2026-11-15 the periods were counted from 28 September (the day
@@ -184,7 +211,7 @@ export function buildReport(entries, settingsIn, period) {
   const settings = withDefaults(settingsIn);
   const buckets = allBuckets(settings);
   const emp = new Map(), temps = new Map(), detail = new Map(), left = new Map();
-  const open = [], assumedJobs = new Map(), conflicts = new Map(), noCode = [], noType = new Map(), cross = new Map();
+  const open = [], assumedJobs = new Map(), conflicts = new Map(), noCode = [], noType = new Map(), cross = new Map(), testJobs = new Map();
 
   for (const e of entries || []) {
     const user = (e.user && e.user.name) || "Unknown person";
@@ -193,8 +220,9 @@ export function buildReport(entries, settingsIn, period) {
       open.push({ person: user, job: job.number || "", jobName: job.name || "", since: e.startedAt, temp: isTemp(e.type) });
       continue;
     }
-    const c = classify(e, settings);
     const mins = Math.max(0, Math.round(Number(e.minutes) || 0));
+    if (isTestJob(job.number)) { const k = user + "|" + job.number; const t = testJobs.get(k) || { person: user, job: job.number, jobName: job.name || "", minutes: 0 }; t.minutes += mins; testJobs.set(k, t); continue; }
+    const c = classify(e, settings);
     const why = leftOutReason(user, settings);
     if (why) {
       const l = left.get(user) || { name: user, reason: why, minutes: 0 };
@@ -258,6 +286,7 @@ export function buildReport(entries, settingsIn, period) {
     noCode,
     noJobType: [...noType.values()].sort((a, b) => a.job.localeCompare(b.job)),
     crewOnCalgary: [...cross.values()].map(x => ({ ...x, hours: h(x.minutes) })),
+    testJobs: [...testJobs.values()].map(x => ({ person: x.person, job: x.job, jobName: x.jobName, hours: h(x.minutes) })),
     crewRule: settings.crewRule
   };
 }
@@ -269,12 +298,13 @@ const cents = v => Math.round(v * 100);
    Returns the entry ready to post, or the reasons it cannot be posted yet. */
 export function buildJournal(report, costs, settingsIn) {
   const settings = withDefaults(settingsIn);
-  const errors = [], perEmployee = [], byBucket = {};
+  const errors = [], warnings = [], stays = [], perEmployee = [], byBucket = {};
   for (const b of COS_BUCKETS) byBucket[b] = 0;
 
   for (const e of report.employees) {
     const raw = costs ? costs[e.name] : undefined;
-    if (raw === undefined || raw === null || raw === "") { errors.push(`No payroll cost typed for ${e.name}.`); continue; }
+    /* No net pay on the stubs: not on the hourly payroll this period (2026-12-21). */
+    if (raw === undefined || raw === null || raw === "") { if (e.total > 0) warnings.push(`${e.name} has ${e.total} hours but no net pay typed, so nothing of theirs moves. Type it if they are hourly.`); continue; }
     const cost = Number(raw);
     if (!isFinite(cost) || cost < 0) { errors.push(`The payroll cost for ${e.name} is not a number.`); continue; }
     const total = cents(cost);
@@ -289,26 +319,43 @@ export function buildJournal(report, costs, settingsIn) {
     perEmployee.push(row);
   }
   for (const name of Object.keys(costs || {})) {
-    if (!report.employees.some(e => e.name === name) && costs[name] !== "" && costs[name] !== null) errors.push(`${name} has a cost typed but no hours in this period.`);
+    if (!report.employees.some(e => e.name === name) && costs[name] !== "" && costs[name] !== null && costs[name] !== undefined) {
+      /* Paid with no hours logged (Byron): the pay stays in 67000 (2026-12-21). */
+      const v = Number(costs[name]);
+      if (isFinite(v) && v > 0) { stays.push({ name, amount: Math.round(v * 100) / 100, why: "Paid, but no hours in JobTread" }); warnings.push(`${name} was paid but has no hours in JobTread this period, so their pay stays in 67000.`); }
+    }
   }
 
+  /* With no QuickBooks account chosen (or QuickBooks not connected, so the
+     list cannot be read), the entry still shows with A&M's labour account
+     numbers, ready to key by hand the way Danielle does now. Only posting
+     from the app needs the accounts chosen (2026-12-21). */
   const lines = [];
+  let needsAccounts = false;
   for (const b of COS_BUCKETS) {
     const amt = byBucket[b]; if (!amt) continue;
-    const m = settings.map[b];
-    if (!m || !m.accountId) { errors.push(`${b} has no QuickBooks account chosen yet. Set it under Payroll settings.`); continue; }
+    const m = settings.map[b], dflt = DEFAULT_ACCOUNTS[b.split(" ")[0]];
+    if (!m || !m.accountId) {
+      if (!dflt) { errors.push(`${b}: ${amt / 100} has no labour account. Give the jobs a Job Type in JobTread.`); continue; }
+      needsAccounts = true;
+      lines.push({ bucket: b, amount: amt / 100, posting: "Debit", accountId: null, accountName: dflt, classId: null, className: null, departmentId: null, departmentName: null });
+      continue;
+    }
     lines.push({ bucket: b, amount: amt / 100, posting: "Debit", accountId: m.accountId, accountName: m.accountName, classId: m.classId || null, className: m.className || null, departmentId: m.departmentId || null, departmentName: m.departmentName || null });
   }
   const moved = lines.reduce((s, l) => s + cents(l.amount), 0);
-  if (!settings.credit || !settings.credit.accountId) errors.push("The payroll expense account the money comes out of is not chosen yet. Set it under Payroll settings.");
-  else if (moved) lines.push({ bucket: "Payroll expense", amount: moved / 100, posting: "Credit", accountId: settings.credit.accountId, accountName: settings.credit.accountName, classId: settings.credit.classId || null, className: settings.credit.className || null, departmentId: null });
+  if (moved) {
+    const c = settings.credit && settings.credit.accountId ? settings.credit : null;
+    if (!c) needsAccounts = true;
+    lines.push({ bucket: "Payroll expense", amount: moved / 100, posting: "Credit", accountId: c ? c.accountId : null, accountName: c ? c.accountName : DEFAULT_CREDIT, classId: c && c.classId || null, className: c && c.className || null, departmentId: null });
+  }
 
   const p = report.period;
   const docNumber = "PAYSPLIT-" + p.start.replace(/-/g, "").slice(2);
   const payload = {
-    TxnDate: p.end,
+    TxnDate: payDateOf(p.end),
     DocNumber: docNumber,
-    PrivateNote: `Payroll split to cost of sales, pay period ${p.start} to ${p.end}. From JobTread timesheets through the A&M app.`,
+    PrivateNote: `Net pay moved to labour by cost code, pay period ${p.start} to ${p.end}, paid ${payDateOf(p.end)}. From JobTread timesheets through the A&M app.`,
     Line: lines.map((l, i) => ({
       Id: String(i),
       DetailType: "JournalEntryLineDetail",
@@ -321,5 +368,9 @@ export function buildJournal(report, costs, settingsIn) {
       )
     }))
   };
-  return { ok: errors.length === 0 && moved > 0, errors, lines, perEmployee, moved: moved / 100, docNumber, payload };
+  /* Overhead time (shop, office) stays in 67000 too. */
+  for (const r of perEmployee) { const o = Object.entries(r.buckets).filter(([b]) => !COS_BUCKETS.includes(b)).reduce((t, [, v]) => t + cents(v), 0); if (o) stays.push({ name: r.name, amount: o / 100, why: "Shop and office time" }); }
+  if ((report.testJobs || []).length) warnings.push(`Left out: ${report.testJobs.map(t => t.hours + " hours by " + t.person + " on TEST job " + t.job).join("; ")}.`);
+  const keyable = errors.length === 0 && moved > 0;
+  return { ok: keyable && !needsAccounts, keyable, needsAccounts, postNote: needsAccounts ? "To post from the app, choose the QuickBooks accounts under Payroll settings (QuickBooks has to be connected). Until then, key this entry into QuickBooks by hand." : "", errors, warnings, stays, payDate: payDateOf(p.end), lines, perEmployee, moved: moved / 100, docNumber, payload };
 }

@@ -123,6 +123,7 @@ function cleanSettings(incoming, existing) {
     const l = {};
     for (const [k, v] of Object.entries(i.leaveOut).slice(0, 30)) { const kk = String(k).replace(/[\u0000-\u001f]/g, "").trim(), vv = String(v || "Left out").trim(); if (kk) l[kk.slice(0, 60)] = vv.slice(0, 40); }
     s.leaveOut = l;
+    s.leaveOutChecked = true;
   }
   return s;
 }
