@@ -24,7 +24,9 @@
      chaseClose { id }
      checkin { slot }    a check-in now (morning, noon or end)
      seenBank            "I have looked at the bank"
-     settings { emailCheckins?, autoDrafts? }
+     gmailCheck          look in Gmail now: what was answered, archived,
+                         deleted or labelled Done there leaves My day
+     settings { emailCheckins?, autoDrafts?, mailView?, view? }
 
    Whose: always the signed-in person's own. Nobody can read another person's
    assistant, and View as shows the list but not their mail.
@@ -38,9 +40,9 @@ import { withLock } from "./_lock.mjs";
 import { cleanBid } from "./_assist.mjs";
 import { applyClaims } from "./_claims.mjs";
 import { ROLES, ROLE_KEYS, roleInfo } from "./_roles.mjs";
-import { cleanEntry, addItem, rank, buildCheckin, chaseStep, chaseStatus, chaseDraft, matchPayments, callContext, parseSaying, localNow, KINDS, newId, mailToList, mailDone, listDoneForMail, nextWorkingDay, learnNotMine, setVip, rulesText, afterThread, queueOf } from "./_assist.mjs";
+import { cleanEntry, addItem, rank, buildCheckin, chaseStep, chaseStatus, chaseDraft, matchPayments, callContext, parseSaying, localNow, KINDS, newId, mailToList, mailDone, listDoneForMail, nextWorkingDay, learnNotMine, setVip, rulesText, afterThread, queueOf, gmailToCheck, gmailVerdict, applyGmail, gmailOpen, finishDraft } from "./_assist.mjs";
 import { claude, jsonFrom, hasKey, fastModel, draftModel, OUTSIDE_RULE, STYLE } from "./_claudecall.mjs";
-import { readInboxes, tokenFor, SHARED_ESTIMATING, recentMail, makeDraft, heardFrom, addressOf, getMessage, threadInfo, sentSamples, updateDraft, sendDraft, sendNow, hasCalendar, calEvents, calRespond } from "./_gmail.mjs";
+import { readInboxes, tokenFor, SHARED_ESTIMATING, recentMail, makeDraft, heardFrom, addressOf, getMessage, threadInfo, sentSamples, updateDraft, sendDraft, sendNow, hasCalendar, calEvents, calRespond, threadNow, doneLabelIds, signatureOf, threadText } from "./_gmail.mjs";
 import { query as qboQuery } from "./_qbo.mjs";
 import { sendEmail } from "./mail.mjs";
 
@@ -216,16 +218,37 @@ async function voiceFor(s, u, inbox) {
   await change(s, u.id, doc => { doc.voice = { at: new Date().toISOString(), inbox, samples }; });
   return samples;
 }
+/* The person's real Gmail signature, read once a week (2026-12-21). */
+async function signatureFor(s, u, inbox) {
+  const d = await readDoc(s, u.id);
+  if (d.sig && d.sig.inbox === inbox && Date.now() - Date.parse(d.sig.at) < 7 * 86400000) return d.sig.text || "";
+  let text = "";
+  try { text = await signatureOf(await tokenOf(s, u, inbox), inbox); } catch (e) { text = ""; }
+  await change(s, u.id, doc => { doc.sig = { at: new Date().toISOString(), inbox, text }; });
+  return text;
+}
+/* A reply draft (2026-12-21, after Amir found wrong facts and the wrong
+   signature): written from the whole conversation, using only facts that
+   are in it; anything else goes in a [square bracket] to fill in; numbers
+   the conversation does not hold are bracketed by the app as well; and the
+   person's own Gmail signature goes at the end in place of Claude's. */
 async function draftReply(s, u, it, full, note) {
   const tok = await tokenOf(s, u, it.inbox);
   const voice = await voiceFor(s, u, it.inbox);
+  const sig = await signatureFor(s, u, it.inbox);
+  let convo = "";
+  try { convo = await threadText(tok, it.threadId || it.id); } catch (e) { convo = ""; }
+  const source = convo || ("From: " + it.from + "\n\n" + ((full && full.body) || it.snippet || ""));
   const first = u.name.split(" ")[0];
-  const body = await claude({ model: draftModel(), max_tokens: 700,
-    system: `You draft a short email reply for ${u.name} (${u.title || "A&M Abatement Services"}) to approve and send. ${OUTSIDE_RULE} ${STYLE} Never promise money, dates or prices that are not in the email; where a decision is needed, leave a clear [square bracket] for ${first} to fill in. Sign off with "${first}". Return only the email body.${voice.length ? "\nWrite the way " + first + " writes. These are emails " + first + " sent recently, for tone, length and sign-off only (do not reuse their content):\n" + voice.map(v => "<material>" + v + "</material>").join("\n") : ""}`,
-    messages: [{ role: "user", content: `<email>\nFrom: ${it.from}\nSubject: ${it.subject}\n\n${((full && full.body) || it.snippet || "").slice(0, 3000)}\n</email>\n\n${note ? "<saying>" + String(note).slice(0, 400) + "</saying>\nDraft the reply, saying what " + first + " asked for above." : "Draft the reply."}` }] });
+  const raw = await claude({ model: draftModel(), max_tokens: 700,
+    system: `You draft a short email reply for ${u.name} (${u.title || "A&M Abatement Services"}) to check and send. ${OUTSIDE_RULE} ${STYLE}
+Use only facts written in the conversation, or in what ${first} asked for. Anything else the reply needs (a date, a time, an amount, a price, a job number, a name, who is doing what, whether work is done) goes in a [square bracket] for ${first} to fill in, for example [start date]. Never guess and never fill a gap from general knowledge. Never promise money, dates or prices.
+Do not write a name or signature. End with a short closing line such as "Thanks," and stop: ${first}'s own Gmail signature is added after. Return only the email body.${voice.length ? "\nWrite the way " + first + " writes. These are emails " + first + " sent recently, for tone and length only (do not reuse their content, names or facts):\n" + voice.map(v => "<material>" + v + "</material>").join("\n") : ""}`,
+    messages: [{ role: "user", content: `<email>\nSubject: ${it.subject}\n\n${source.slice(0, 7000)}\n</email>\n\nReply to the last email from ${it.who || it.address}.${note ? "\n<saying>" + String(note).slice(0, 400) + "</saying>\nDraft the reply, saying what " + first + " asked for above." : ""}` }] });
+  const body = finishDraft(raw, { source: source + "\n" + it.subject + "\n" + (note || ""), names: [u.name, first], signature: sig || first });
   const subject = /^re:/i.test(it.subject) ? it.subject : "Re: " + it.subject;
   const made = await makeDraft(tok, { to: it.address, subject, body, threadId: it.threadId, inReplyTo: it.messageId });
-  return { ...made, to: it.address, subject, body };
+  return { ...made, to: it.address, subject, body, signature: !!sig };
 }
 
 /* The people a piece of mail can be handed to: every active account but this one. */
@@ -298,11 +321,71 @@ async function robotsDraft(s, to, subject, body, replyTo) {
    Jen asked on 2026-12-05, because her JobTread replies never reach her
    Gmail thread, so the sort drafted replies to mail she had already answered.
    Their own switch on My day still wins once they touch it. */
+/* 2026-12-21: Craig and Amir start with drafts off too, after Amir found
+   drafts with wrong facts and the wrong signature. A switch turned ON before
+   that day no longer counts, so nobody is left with the old drafts running
+   by accident; turning it on again from My day counts. A switch turned OFF
+   always counts. */
+export const DRAFTS_RESET = "2026-12-21";
 export function draftsOn(u, settings) {
   const st = settings || {};
-  if (st.autoDrafts === true || st.autoDrafts === false) return st.autoDrafts;
-  const off = (process.env.NO_AUTO_DRAFTS ?? "jen@amabatement.com").split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
+  if (st.autoDrafts === false) return false;
+  if (st.autoDrafts === true && String(st.autoDraftsAt || "") >= DRAFTS_RESET) return true;
+  const off = (process.env.NO_AUTO_DRAFTS ?? "jen@amabatement.com,craig@amabatement.com,amir@amabatement.com").split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
   return !off.includes(String((u && u.email) || "").toLowerCase());
+}
+
+/* How My day shows email (2026-12-21). "count": one number that opens the
+   emails in Gmail, and email lines stay off the hit list and the check-ins
+   (Amir's ask). "list": the Needs you queue with drafts, as before. The
+   owners and general manager (Executive) start on the count. */
+export function mailViewOf(u, settings) {
+  const v = settings && settings.mailView;
+  if (v === "count" || v === "list") return v;
+  return u && u.assistant === "exec" ? "count" : "list";
+}
+/* "simple": My day on one screen (emails, money, the hit list, jobs
+   waiting to bill, meetings). "full": every card. Executives start simple. */
+export function viewOf(u, settings) {
+  const v = settings && settings.view;
+  if (v === "simple" || v === "full") return v;
+  return u && u.assistant === "exec" ? "simple" : "full";
+}
+
+/* ----------------------------------------------------- Gmail decides
+   Look at each email still waiting on the person in Gmail, and clear what
+   they have already dealt with there (see gmailVerdict in _assist.mjs).
+   Runs before every half-hour sort and check-in, and when My day opens
+   (at most every two minutes). Reads only; never changes anything in Gmail. */
+export async function gmailSweep(s, u, { max = 60, budgetMs = 8000 } = {}) {
+  const started = Date.now(), nowIso = new Date().toISOString();
+  const todo = gmailToCheck(await readDoc(s, u.id)).slice(0, max);
+  const verdicts = {}, errors = [];
+  let checked = 0;
+  if (todo.length) {
+    const inboxes = await inboxesFor(s, u);
+    const mine = [u.email].concat(inboxes.map(x => x.email)).filter(Boolean).map(x => x.toLowerCase());
+    for (const inbox of [...new Set(todo.map(x => x.inbox))]) {
+      if (!inboxes.some(x => x.email === inbox)) continue;
+      let tok;
+      try { tok = await tokenOf(s, u, inbox); } catch (e) { errors.push(inbox + ": " + e.message); continue; }
+      let done = [];
+      try { done = await doneLabelIds(tok); } catch (e) { done = []; }
+      const here = todo.filter(x => x.inbox === inbox), threads = [...new Set(here.map(x => x.thread))], got = {};
+      for (let i = 0; i < threads.length; i += 6) {
+        if (Date.now() - started > budgetMs) break;
+        await Promise.all(threads.slice(i, i + 6).map(async t => { try { got[t] = await threadNow(tok, t); } catch (e) { got[t] = null; } }));
+      }
+      for (const x of here) {
+        if (!got[x.thread]) continue;
+        checked++;
+        const why = gmailVerdict(got[x.thread], x.mailId, { mine, doneLabels: done });
+        if (why) verdicts[x.mailId] = why;
+      }
+    }
+  }
+  const cleared = await change(s, u.id, d => { d.triage = d.triage || { items: [], seen: [] }; d.triage.gmailAt = nowIso; return applyGmail(d, verdicts, nowIso); });
+  return { checked, cleared, errors };
 }
 
 /* The check-in emails (7:00, noon and 5:00) are off for everyone since
@@ -322,6 +405,7 @@ export async function runFor(s, u, slot, { heavy = true } = {}) {
   /* Mail is sorted at every check-in and, between them, every half hour
      (slot "sort": the mail only, no check-in and no email to the person). */
   if (heavy) {
+    try { const g = await gmailSweep(s, u); if (g.cleared.length) notes.push(`${g.cleared.length} email${g.cleared.length === 1 ? "" : "s"} cleared because you dealt with ${g.cleared.length === 1 ? "it" : "them"} in Gmail.`); } catch (e) {}
     const auto = draftsOn(u, (await readDoc(s, u.id)).settings) ? 8 : 0;
     try { const t = await triage(s, u, { max: 25, autoDraft: auto }); if (t.count) notes.push(`Sorted ${t.count} new email${t.count === 1 ? "" : "s"}${t.listed && t.listed.length ? ", " + t.listed.length + " put on your list" : ""}.`); } catch (e) { notes.push(e.message); }
   }
@@ -332,7 +416,7 @@ export async function runFor(s, u, slot, { heavy = true } = {}) {
   const c = await change(s, u.id, d => {
     for (const m of matchPayments(d.items, pays)) { const it = d.items.find(x => x.id === m.id); if (it && !it.done) { it.done = true; it.doneAt = now.toISOString(); it.doneWhy = m.reason; } }
     mailToList(d, L.date, now.toISOString());
-    const c = buildCheckin(d, slot, now);
+    const c = buildCheckin(d, slot, now, { mailAsCount: mailViewOf(u, d.settings) === "count" });
     const ctx = callContext(d.items, pays);
     if (ctx.length) { c.context = ctx.map(x => x.text); c.text += "\n\n" + c.context.join("\n"); }
     const needs = (d.triage.items || []).filter(x => x.bucket === "needs_you" && !x.handled).length;
@@ -394,14 +478,20 @@ export default async (req) => {
         const bank = (await s.get("bank-actual", { type: "json" })) || { history: [] };
         return json({ since, lastLook: d.lastBankLook, in: pays.filter(p => p.kind === "in").sort((a, b) => b.amount - a.amount), out: pays.filter(p => p.kind === "out").sort((a, b) => b.amount - a.amount), balances: (bank.history || []).filter(h => h.date >= since).slice(0, 5) });
       }
-      const d = await readDoc(s, u.id);
+      let d = await readDoc(s, u.id);
       const ib = await inboxesFor(s, u);
       /* View as shows another person's mail only to the master admin (Bruce,
          2026-11-15). Admins viewing as someone see their list, not their mail.
          It stays look only either way. */
       const hideMail = !!u.viewAs && !u.viewAs.mail;
+      /* Opening My day looks in Gmail first (at most every two minutes), so
+         an email answered or archived there a minute ago is already gone. */
+      if (!u.viewAs && ib.length && !(d.triage.gmailAt && Date.now() - Date.parse(d.triage.gmailAt) < 120000) && gmailToCheck(d).length) {
+        try { await gmailSweep(s, u, { budgetMs: 5000 }); d = await readDoc(s, u.id); } catch (e) {}
+      }
       return json({
-        role: u.assistant, roleInfo: roleInfo(u.assistant), live, name: u.name, today, settings: { ...d.settings, autoDrafts: draftsOn(u, d.settings), emailsCompanyOff: !checkinEmailsOn() },
+        role: u.assistant, roleInfo: roleInfo(u.assistant), live, name: u.name, today, settings: { ...d.settings, autoDrafts: draftsOn(u, d.settings), emailsCompanyOff: !checkinEmailsOn(), mailView: mailViewOf(u, d.settings), view: viewOf(u, d.settings) },
+        gmail: hideMail ? { count: 0, links: [], hidden: true } : { ...gmailOpen(d, today), checkedAt: d.triage.gmailAt || null },
         open: rank(d.items, today), held: d.items.filter(x => x.held && !x.done), doneToday: d.items.filter(x => x.done && String(x.doneAt || "").slice(0, 10) === today),
         doneRecent: d.items.filter(x => x.done && x.doneWhy).slice(0, 10),
         checkins: d.checkins.slice(0, 6),
@@ -456,7 +546,11 @@ export default async (req) => {
         const i = d.items.findIndex(x => x.id === b.id); if (i < 0) return null;
         const x = d.items[i];
         if (A === "tick") { x.done = true; x.doneAt = nowIso; x.doneWhy = ""; if (x.mailId) mailDone(d, x.mailId, nowIso); }
-        if (A === "untick") { x.done = false; x.doneAt = null; x.doneWhy = ""; }
+        if (A === "untick") {
+          x.done = false; x.doneAt = null; x.doneWhy = "";
+          /* Brought back on purpose: Gmail no longer clears it (2026-12-21). */
+          if (x.mailId) { x.keep = true; x.cleared = ""; const m = ((d.triage && d.triage.items) || []).find(y => y.id === x.mailId); if (m) { m.keep = true; if (m.cleared === "gmail") { m.handled = null; m.cleared = ""; } } }
+        }
         if (A === "pin") x.pinned = !x.pinned;
         if (A === "remove") d.items.splice(i, 1);
         return x;
@@ -578,8 +672,19 @@ export default async (req) => {
     }
     if (A === "chaseClose") { await change(s, u.id, d => { const c = (d.chases || []).find(x => x.id === b.id); if (c) c.closed = nowIso; }); return json({ ok: true }); }
     if (A === "checkin") { const slot = ["morning", "noon", "end"].includes(b.slot) ? b.slot : "noon"; return json({ ok: true, checkin: await runFor(s, u, slot, { heavy: false }) }); }
+    if (A === "gmailCheck") return json({ ok: true, ...(await gmailSweep(s, u, { budgetMs: 8000 })) });
     if (A === "seenBank") { await change(s, u.id, d => { d.lastBankLook = nowIso; }); return json({ ok: true }); }
-    if (A === "settings") { await change(s, u.id, d => { const n = { ...d.settings }; if ("emailCheckins" in b) n.emailCheckins = b.emailCheckins !== false; if ("autoDrafts" in b) n.autoDrafts = b.autoDrafts !== false; d.settings = n; }); return json({ ok: true }); }
+    if (A === "settings") {
+      await change(s, u.id, d => {
+        const n = { ...d.settings };
+        if ("emailCheckins" in b) n.emailCheckins = b.emailCheckins !== false;
+        if ("autoDrafts" in b) { n.autoDrafts = b.autoDrafts !== false; n.autoDraftsAt = nowIso; }
+        if (b.mailView === "count" || b.mailView === "list") n.mailView = b.mailView;
+        if (b.view === "simple" || b.view === "full") n.view = b.view;
+        d.settings = n;
+      });
+      return json({ ok: true });
+    }
     return json({ error: "bad", message: "Unknown request." }, 400);
   } catch (e) {
     return json({ error: e.code === "NO_KEY" ? "no_key" : "upstream", message: e.message }, e.code === "NO_KEY" ? 409 : 502);

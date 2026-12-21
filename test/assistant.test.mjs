@@ -149,7 +149,9 @@ globalThis.fetch = async (url, opts = {}) => {
     return /events\?/.test(u) ? j({ items: [ev] }) : j(ev);
   }
   if (u.includes("gmail.googleapis.com")) {
-    if (u.includes("/threads/")) { const id = u.match(/threads\/t(m\d)/)[1]; return j({ messages: [{ id, payload: { headers: [{ name: "From", value: "Sam <sam@northwind.test>" }] } }] }); }
+    if (u.endsWith("/labels")) return j({ labels: [{ id: "INBOX", name: "INBOX", type: "system" }] });
+    if (u.endsWith("/settings/sendAs")) return j({ sendAs: [{ sendAsEmail: "owner@example.test", isDefault: true, signature: "Owen Owner<br>Owner, Example Co<br>780 555 0100" }] });
+    if (u.includes("/threads/")) { const id = u.match(/threads\/t(m\d)/)[1]; return j({ messages: [{ id, labelIds: ["INBOX", "UNREAD"], payload: { headers: [{ name: "From", value: "Sam <sam@northwind.test>" }] } }] }); }
     if (u.includes("/drafts/send")) { sentDrafts.push(JSON.parse(opts.body).id); return j({ id: "sent" + sentDrafts.length, threadId: "t" }); }
     if (opts.method === "PUT" && u.includes("/drafts/")) { edits.push(Buffer.from(JSON.parse(opts.body).message.raw, "base64").toString()); return j({ id: "dr" }); }
     if (/\/messages\?/.test(u) && u.includes("in%3Asent")) return j({ messages: [{ id: "m9" }] });
@@ -245,7 +247,14 @@ ok("the half-hour sort reads the mail without a check-in or an email; marking an
   const keep = process.env.NO_AUTO_DRAFTS; delete process.env.NO_AUTO_DRAFTS;
   assert.equal(draftsOn({ email: "owner@example.test" }, {}), true);
   assert.equal(draftsOn({ email: "Jen@amabatement.com" }, {}), false);
-  assert.equal(draftsOn({ email: "jen@amabatement.com" }, { autoDrafts: true }), true);
+  assert.equal(draftsOn({ email: "jen@amabatement.com" }, { autoDrafts: true, autoDraftsAt: "2026-12-21T15:00:00Z" }), true);
+  /* 21 Dec: the owners start off too, and a switch turned on before that day no longer counts. */
+  process.env.NO_AUTO_DRAFTS = "owner@example.test";
+  assert.equal(draftsOn({ email: "owner@example.test" }, {}), false);
+  assert.equal(draftsOn({ email: "owner@example.test" }, { autoDrafts: true, autoDraftsAt: "2026-11-20T15:00:00Z" }), false);
+  assert.equal(draftsOn({ email: "owner@example.test" }, { autoDrafts: true }), false);
+  assert.equal(draftsOn({ email: "owner@example.test" }, { autoDrafts: true, autoDraftsAt: "2026-12-22T15:00:00Z" }), true);
+  delete process.env.NO_AUTO_DRAFTS;
   assert.equal(draftsOn({ email: "owner@example.test" }, { autoDrafts: false }), false);
   process.env.NO_AUTO_DRAFTS = "";
   assert.equal(draftsOn({ email: "jen@amabatement.com" }, {}), true);

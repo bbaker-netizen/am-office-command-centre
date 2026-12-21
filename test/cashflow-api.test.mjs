@@ -9,6 +9,12 @@ import { signToken } from "../netlify/functions/_auth.mjs";
 import handler from "../netlify/functions/cashflow.mjs";
 import { SEED_ITEMS } from "../netlify/functions/_cfseed.mjs";
 
+/* The checks were written for Monday 16 Nov 2026 (Chandos due 19 Nov, inside
+   this week). Without a fixed clock they began failing once that week had
+   passed (seen from 30 Nov on), so the clock is pinned to that day. */
+const FIXED = Date.parse("2026-11-16T18:00:00Z"), RealDate = Date;
+globalThis.Date = class extends RealDate { constructor(...a) { super(...(a.length ? a : [FIXED])); } static now() { return FIXED; } };
+
 let n = 0; const ok = m => { n++; console.log("ok", m); };
 const s = getStore({ name: "am-inventory", consistency: "strong" });
 const craig = { id: "c1", name: "Craig Williams", areas: ["office", "money", "payroll", "field", "assistants"], level: "admin", pwv: "1" };
